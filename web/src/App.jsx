@@ -2,13 +2,13 @@ import { useEffect, useState } from 'react'
 
 /**
  * Web demo 2 trang:
- * - "Tìm kiếm": ô search + filter danh mục/giá/còn hàng + sort + phân trang,
+ * - "Tìm kiếm": ô search + gợi ý + filter danh mục (từ catalog-service)/giá/còn hàng + sort + phân trang,
  *   đọc từ Elasticsearch qua product-service (CQRS read-side).
  * - "Quản trị": CRUD sản phẩm + nhập kho, ghi vào Postgres (write-side).
  * Sau mỗi lần lưu hiện nhắc đợi CDC đồng bộ vài giây rồi tìm lại.
  */
 
-const CATEGORIES = [
+const FALLBACK_CATEGORIES = [
   { value: '', label: 'Tất cả danh mục' },
   { value: 'dien-tu', label: 'Điện tử' },
   { value: 'thoi-trang', label: 'Thời trang' },
@@ -16,7 +16,41 @@ const CATEGORIES = [
   { value: 'gia-dung', label: 'Gia dụng' },
 ]
 const PAGE_SIZE = 10
-const BRANDS = ['apple', 'samsung', 'xiaomi', 'nike', 'adidas', 'viet-brand']
+const FALLBACK_BRANDS = ['apple', 'samsung', 'xiaomi', 'nike', 'adidas', 'viet-brand']
+
+/**
+ * Nạp master data từ catalog-service (có fallback cứng khi catalog chưa lên).
+ * Trả về { categories: [{value,label}], categoryNames: {slug: name}, brands: [slug] }.
+ */
+let catalogCache = null
+async function loadCatalog() {
+  if (catalogCache) return catalogCache
+  try {
+    const [cats, brands] = await Promise.all([
+      api('/api/catalog/categories'),
+      api('/api/catalog/brands'),
+    ])
+    const categories = [
+      { value: '', label: 'Tất cả danh mục' },
+      ...(cats || []).map((c) => ({
+        value: c.slug,
+        label: (c.parentSlug ? '— ' : '') + c.name,
+      })),
+    ]
+    catalogCache = {
+      categories,
+      categoryNames: Object.fromEntries((cats || []).map((c) => [c.slug, c.name])),
+      brands: (brands || []).map((b) => b.slug),
+    }
+  } catch {
+    catalogCache = {
+      categories: FALLBACK_CATEGORIES,
+      categoryNames: Object.fromEntries(FALLBACK_CATEGORIES.filter((c) => c.value).map((c) => [c.value, c.label])),
+      brands: FALLBACK_BRANDS,
+    }
+  }
+  return catalogCache
+}
 
 const vnd = (n) => `${Number(n || 0).toLocaleString('vi-VN')}đ`
 
@@ -48,6 +82,7 @@ function SearchPage({ notice }) {
   const [data, setData] = useState({ content: [], total: 0 })
   const [loading, setLoading] = useState(false)
   const [sync, setSync] = useState(null)
+  const [catalog, setCatalog] = useState({ categories: FALLBACK_CATEGORIES, categoryNames: {}, brands: FALLBACK_BRANDS })
 
   async function doSearch(p = 0) {
     setLoading(true)
@@ -71,7 +106,7 @@ function SearchPage({ notice }) {
     }
   }
 
-  useEffect(() => { doSearch(0) }, [])
+  useEffect(() => { doSearch(0); loadCatalog().then(setCatalog).catch(() => {}) }, [])
 
   // Gợi ý gõ trước: gõ ≥2 ký tự thì hỏi /suggest (debounce nhẹ 250ms).
   useEffect(() => {
@@ -86,7 +121,7 @@ function SearchPage({ notice }) {
   }, [q])
 
   const totalPages = Math.max(1, Math.ceil((data.total || 0) / PAGE_SIZE))
-  const catLabel = (v) => CATEGORIES.find((c) => c.value === v)?.label || v
+  const catLabel = (v) => catalog.categoryNames[v] || catalog.categories.find((c) => c.value === v)?.label || v
 
   return (
     <div>
@@ -108,11 +143,11 @@ function SearchPage({ notice }) {
         </div>
         <div className="filters">
           <select value={category} onChange={(e) => setCategory(e.target.value)}>
-            {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+            {catalog.categories.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
           <select value={brand} onChange={(e) => setBrand(e.target.value)}>
             <option value="">Mọi thương hiệu</option>
-            {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+            {catalog.brands.map((b) => <option key={b} value={b}>{b}</option>)}
           </select>
           <input value={minPrice} onChange={(e) => setMinPrice(e.target.value)} placeholder="Giá từ" type="number" style={{ width: 120 }} />
           <input value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} placeholder="Giá đến" type="number" style={{ width: 120 }} />
@@ -167,6 +202,7 @@ function AdminPage({ onSaved }) {
   const [stockForm, setStockForm] = useState({ productId: '', quantity: '', warehouseId: '' })
   const [dlq, setDlq] = useState(null)
   const [reconcile, setReconcile] = useState(null)
+  const [catalog, setCatalog] = useState({ categories: FALLBACK_CATEGORIES, categoryNames: {}, brands: FALLBACK_BRANDS })
 
   async function reload() {
     const result = await api(`/api/products/search?q=&page=0&size=${PAGE_SIZE}&sort=newest`)
@@ -185,7 +221,7 @@ function AdminPage({ onSaved }) {
     await loadDlq()
   }
 
-  useEffect(() => { reload().catch((e) => alert(e.message)) }, [])
+  useEffect(() => { reload().catch((e) => alert(e.message)); loadCatalog().then(setCatalog).catch(() => {}) }, [])
 
   function set(k, v) { setForm((f) => ({ ...f, [k]: v })) }
 
@@ -233,13 +269,13 @@ function AdminPage({ onSaved }) {
             <div className="row2">
               <input value={form.price} onChange={(e) => set('price', e.target.value)} placeholder="Giá (đ)" type="number" min="1" required />
               <select value={form.category} onChange={(e) => set('category', e.target.value)}>
-                {CATEGORIES.filter((c) => c.value).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
+                {catalog.categories.filter((c) => c.value).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
             </div>
             <div className="row2">
               <select value={form.brand} onChange={(e) => set('brand', e.target.value)}>
                 <option value="">Không rõ thương hiệu</option>
-                {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+                {catalog.brands.map((b) => <option key={b} value={b}>{b}</option>)}
               </select>
             </div>
             <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Mô tả (không bắt buộc)" />

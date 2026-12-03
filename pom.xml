@@ -19,6 +19,7 @@
         <module>product-service</module>
         <module>inventory-service</module>
         <module>search-indexer</module>
+        <module>catalog-service</module>
     </modules>
 
     <properties>

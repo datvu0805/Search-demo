@@ -1,0 +1,13 @@
+# catalog-service: master data danh mục + thương hiệu, DB catalogdb riêng.
+server:
+  port: 8085
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5435/catalogdb}
+    username: demo
+    password: demo
+  jpa:
+    hibernate:
+      ddl-auto: update # demo tự tạo bảng
+    show-sql: false

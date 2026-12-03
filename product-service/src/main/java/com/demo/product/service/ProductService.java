@@ -1,5 +1,6 @@
 package com.demo.product.service;
 
+import com.demo.product.catalog.CatalogClient;
 import com.demo.product.dto.ProductRequest;
 import com.demo.product.entity.Product;
 import com.demo.product.repository.ProductRepository;
@@ -20,14 +21,18 @@ import org.springframework.web.server.ResponseStatusException;
 public class ProductService {
 
     private final ProductRepository repository;
+    private final CatalogClient catalog;
 
-    public ProductService(ProductRepository repository) {
+    public ProductService(ProductRepository repository, CatalogClient catalog) {
         this.repository = repository;
+        this.catalog = catalog;
     }
 
     /** Tạo mới sản phẩm. */
     @Transactional
     public Product create(ProductRequest req) {
+        // Fail-fast: slug lạ thì chặn từ đầu, khỏi lưu rác vào DB/ES.
+        catalog.requireValid(req.category(), req.brand());
         Product p = new Product();
         p.setName(req.name());
         p.setDescription(req.description());
@@ -40,6 +45,7 @@ public class ProductService {
     /** Cập nhật sản phẩm (404 nếu id không tồn tại). */
     @Transactional
     public Product update(Long id, ProductRequest req) {
+        catalog.requireValid(req.category(), req.brand());
         Product p = repository.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Khong thay san pham " + id));
         p.setName(req.name());

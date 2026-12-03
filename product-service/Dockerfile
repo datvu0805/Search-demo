@@ -7,6 +7,7 @@ COPY pom.xml ./pom.xml
 COPY product-service/pom.xml ./product-service/pom.xml
 COPY inventory-service/pom.xml ./inventory-service/pom.xml
 COPY search-indexer/pom.xml ./search-indexer/pom.xml
+COPY catalog-service/pom.xml ./catalog-service/pom.xml
 COPY product-service/src ./product-service/src
 # Copy proto dùng chung (inventory.proto) sang để biên dịch gRPC client
 RUN mvn -q -pl product-service -am package -DskipTests

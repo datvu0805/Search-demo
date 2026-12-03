@@ -34,7 +34,8 @@ không còn bước thủ công. Lần đầu cả 2 service tự seed ~500 sả
 
 # 3. Mở web demo
 http://localhost:5173
-# - Tab "Tìm kiếm": ô search + gợi ý gõ trước + filter danh mục/thương hiệu/giá/còn hàng + sort + phân trang
+# - Tab "Tìm kiếm": ô search + gợi ý gõ trước + filter danh mục (từ catalog-service)/thương hiệu/giá/còn hàng/kho + sort + phân trang (+ cursor PIT)
+# - Tab "Quản trị": thêm/sửa/xóa sản phẩm (slug lạ bị chặn 400), nhập kho, đối soát, DLQ & replay
 # - Tab "Quản trị": thêm/sửa/xóa sản phẩm, nhập kho
 
 # 4. Thử luồng eventual consistency
@@ -51,8 +52,9 @@ http://localhost:5173
 
 | Service | REST | Khác |
 |---|---|---|
-| product-service | 8081 | đọc ES 9200 |
+| product-service | 8081 | đọc ES 9200, validate slug qua catalog 8085 |
 | inventory-service | 8082 | gRPC 9090 |
+| catalog-service | 8085 | master data danh mục + thương hiệu (catalogdb 5435) |
 | elasticsearch | 9200 | — |
 | kafka (host) | — | 29092 |
 | debezium connect | 8083 | — |
@@ -68,6 +70,17 @@ http://localhost:5173
 - Replay: `POST /api/dlq/replay?max=100` (hoặc nút trên FE) — bắn message DLQ mới về đúng topic gốc,
   giữ key nên giữ thứ tự. Chỉ replay event lỗi tạm thời; poison-pill (payload hỏng) replay sẽ vào DLQ lại.
 - Thử nhanh: `docker stop elasticsearch` → tạo SP → `docker start elasticsearch` → replay → search thấy.
+
+## Catalog-service (master data, kiểu catalog e-commerce)
+
+- `catalog-service` (:8085, DB `catalogdb` :5435) sở hữu danh mục + thương hiệu.
+  product-service chỉ lưu slug; tạo/sửa SP gọi `GET /api/catalog/validate` để
+  fail-fast (slug lạ → 400, khỏi lưu rác vào DB/ES). Catalog unreachable thì
+  cho qua + log WARN (fail-open hạ tầng, fail-closed nghiệp vụ).
+- Web lấy dropdown danh mục/thương hiệu từ `/api/catalog/*` (fallback cứng
+  khi catalog chưa lên); form quản trị cũng vậy.
+- Seed sẵn 8 danh mục (2 cấp: gốc + con như Điện thoại/Laptop) và 6 thương hiệu,
+  slug khớp với seed sản phẩm và synonym ES.
 
 ## Tìm kiếm tiếng Việt (CocCoc tokenizer + học từ e-commerce)
 

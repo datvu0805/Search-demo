@@ -10,6 +10,7 @@ export default defineConfig({
       '/api/products': 'http://localhost:8081',
       '/api/health': 'http://localhost:8081',
       '/api/inventory': 'http://localhost:8082',
+      '/api/catalog': 'http://localhost:8085',
       '/api/dlq': 'http://localhost:8084'
     }
   }

@@ -1,10 +1,10 @@
 # Docker Compose chạy FULL demo bằng 1 lệnh: docker compose up --build
 # Các khối:
-#  - productdb / inventorydb : 2 Postgres riêng (mỗi service 1 DB -> đúng chuẩn microservice)
+#  - productdb / inventorydb / catalogdb : 3 Postgres riêng (mỗi service 1 DB -> đúng chuẩn microservice)
 #  - kafka                   : KRaft single-broker, không cần Zookeeper cho nhẹ
 #  - debezium                : Kafka Connect + Debezium, đọc WAL của Postgres rồi bắn lên Kafka
 #  - elasticsearch           : read-model cho search
-#  - product-service / inventory-service / search-indexer / web : app của mình
+#  - product-service / inventory-service / catalog-service / search-indexer / web : app của mình
 
 services:
   # ===== WRITE DB cho product-service =====
@@ -34,6 +34,19 @@ services:
     command: ["postgres", "-c", "wal_level=logical"]
     volumes:
       - inventorydb-data:/var/lib/postgresql/data
+
+  # ===== WRITE DB cho catalog-service (master data, chưa cần CDC nên không bật logical) =====
+  catalogdb:
+    image: debezium/postgres:16
+    container_name: catalogdb
+    environment:
+      POSTGRES_DB: catalogdb
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+    ports:
+      - "5435:5432"
+    volumes:
+      - catalogdb-data:/var/lib/postgresql/data
 
   # ===== Kafka KRaft (không Zookeeper) =====
   kafka:
@@ -135,6 +148,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://productdb:5432/productdb
       SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
       INVENTORY_GRPC_HOST: inventory-service
+      CATALOG_HTTP_URL: http://catalog-service:8085
       KAFKA_BOOTSTRAP: kafka:9092
 
   inventory-service:
@@ -174,6 +188,21 @@ services:
       # Đổi giá trị này = xóa volume es-data rồi up lại (reindex từ đầu).
       SEARCH_SYNONYMS_LINES: "dtdd, dien thoai, smartphone|dt, dien thoai|may tinh, laptop, pc|tai nghe, headphone, earphone"
 
+  # ===== Catalog-service: master data danh mục + thương hiệu =====
+  catalog-service:
+    build:
+      context: .
+      dockerfile: ./catalog-service/Dockerfile
+    container_name: catalog-service
+    restart: unless-stopped
+    depends_on:
+      catalogdb:
+        condition: service_started
+    ports:
+      - "8085:8085"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://catalogdb:5432/catalogdb
+
   # ===== Web React demo =====
   web:
     build:
@@ -183,11 +212,13 @@ services:
     depends_on:
       - product-service
       - inventory-service
+      - catalog-service
     ports:
       - "5173:80"
 
 volumes:
   productdb-data:
   inventorydb-data:
+  catalogdb-data:
   kafka-data:
   es-data:

@@ -5,6 +5,7 @@ COPY pom.xml ./pom.xml
 COPY product-service/pom.xml ./product-service/pom.xml
 COPY inventory-service/pom.xml ./inventory-service/pom.xml
 COPY search-indexer/pom.xml ./search-indexer/pom.xml
+COPY catalog-service/pom.xml ./catalog-service/pom.xml
 COPY inventory-service/src ./inventory-service/src
 RUN mvn -q -pl inventory-service -am package -DskipTests
 
