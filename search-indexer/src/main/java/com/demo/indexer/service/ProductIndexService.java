@@ -184,9 +184,12 @@ public class ProductIndexService {
             return;
         }
 
-        long nowVersion = Instant.now().truncatedTo(ChronoUnit.MILLIS).toEpochMilli();
-        if (existing.getStockVersion() != null && existing.getStockVersion() > nowVersion) {
-            log.info("[cdc] bo qua event inventory cu cho id={}", productId);
+        // Version = thời điểm Debezium bắt event (ts_ms), KHÔNG phải now():
+        // now() làm event cũ (replay/out-of-order) ghi đè stock mới.
+        long eventVersion = tsMsOf(payload, after);
+        if (existing.getStockVersion() != null && existing.getStockVersion() >= eventVersion) {
+            log.info("[cdc] bo qua event inventory cu cho id={} (eventTs={} <= stockVersion={})",
+                    productId, eventVersion, existing.getStockVersion());
             return;
         }
 
@@ -213,9 +216,30 @@ public class ProductIndexService {
         }
         existing.setStock(total);
         existing.setStockByWarehouse(entries);
-        existing.setStockVersion(nowVersion);
-        existing.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+        existing.setStockVersion(eventVersion);
+        existing.setUpdatedAt(Instant.ofEpochMilli(eventVersion));
         es.save(existing);
+    }
+
+    /**
+     * Thời điểm event CDC (millis): payload.ts_ms, fallback source.ts_ms,
+     * fallback thời điểm row, cuối cùng now. Dùng chung cho cả 2 nhánh
+     * product/inventory để replay/out-of-order không ghi đè bản mới hơn.
+     */
+    private static long tsMsOf(JsonNode payload, JsonNode after) {
+        if (payload != null) {
+            if (payload.has("ts_ms") && payload.path("ts_ms").isNumber()) {
+                return payload.path("ts_ms").asLong();
+            }
+            JsonNode source = payload.path("source");
+            if (source.has("ts_ms") && source.path("ts_ms").isNumber()) {
+                return source.path("ts_ms").asLong();
+            }
+        }
+        if (after != null && after.has("updatedAt") && after.path("updatedAt").isNumber()) {
+            return after.path("updatedAt").asLong();
+        }
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS).toEpochMilli();
     }
 
     /** warehouse_id từ event CDC, thiếu/null thì về kho mặc định. */
