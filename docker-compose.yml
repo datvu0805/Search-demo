@@ -93,9 +93,11 @@ services:
     command: ["sh", "-c", "apk add --no-cache curl > /dev/null && sh /register-init.sh"]
     restart: "no"
 
-  # ===== Elasticsearch single-node (read model) =====
+  # ===== Elasticsearch single-node (read model) + plugin Vietnamese Analysis =====
   elasticsearch:
-    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    build:
+      context: .
+      dockerfile: ./elasticsearch/Dockerfile
     container_name: elasticsearch
     environment:
       - discovery.type=single-node

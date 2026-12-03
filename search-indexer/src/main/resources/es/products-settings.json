@@ -1,0 +1,12 @@
+{
+  "number_of_shards": 1,
+  "number_of_replicas": 0,
+  "analysis": {
+    "analyzer": {
+      "vi_fold": {
+        "tokenizer": "vi_tokenizer",
+        "filter": ["lowercase", "asciifolding"]
+      }
+    }
+  }
+}

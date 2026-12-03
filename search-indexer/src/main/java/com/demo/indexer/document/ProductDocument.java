@@ -21,12 +21,12 @@ public class ProductDocument {
     @Id
     private String id;
 
-    /** Tên: search full-text (text) + sort chính xác (keyword nằm trong multi-field). */
-    @Field(type = FieldType.Text)
+    /** Tên: search full-text tiếng Việt (CocCoc tokenizer) + sort chính xác. */
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
     private String name;
 
-    /** Mô tả: search full-text. */
-    @Field(type = FieldType.Text)
+    /** Mô tả: search full-text tiếng Việt. */
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
     private String description;
 
     /** Giá: filter khoảng giá + sort. */

@@ -20,10 +20,10 @@ public class ProductDoc {
     @Id
     private String id;
 
-    @Field(type = FieldType.Text)
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
     private String name;
 
-    @Field(type = FieldType.Text)
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
     private String description;
 
     @Field(type = FieldType.Double)

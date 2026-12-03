@@ -1,11 +1,11 @@
 package com.demo.inventory.grpc;
 
-import com.demo.inventory.repository.InventoryRepository;
+import com.demo.inventory.service.InventoryService;
 import io.grpc.stub.StreamObserver;
 import net.devh.boot.grpc.server.service.GrpcService;
 
 /**
- * gRPC server cung cấp tồn kho cho các service khác.
+ * gRPC server cung cấp tồn kho cho các service khác — chỉ nhận request, nghiệp vụ ở {@link InventoryService}.
  * <p>
  * - product-service gọi khi cần hiển thị tồn kho kèm sản phẩm.
  * - search-indexer gọi khi enrich document ES (đảm bảo số tồn mới nhất,
@@ -16,19 +16,16 @@ import net.devh.boot.grpc.server.service.GrpcService;
 @GrpcService
 public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceImplBase {
 
-    private final InventoryRepository repository;
+    private final InventoryService service;
 
-    public InventoryGrpcService(InventoryRepository repository) {
-        this.repository = repository;
+    public InventoryGrpcService(InventoryService service) {
+        this.service = service;
     }
 
     @Override
     public void getStock(InventoryProto.GetStockRequest request,
                          StreamObserver<InventoryProto.StockResponse> observer) {
-        // Tìm tồn kho, không có thì coi như hết hàng (0) để search vẫn hiển thị được.
-        int qty = repository.findById(request.getProductId())
-                .map(inv -> inv.getQuantity())
-                .orElse(0);
+        int qty = service.getQuantityOrZero(request.getProductId());
         InventoryProto.StockResponse resp = InventoryProto.StockResponse.newBuilder()
                 .setProductId(request.getProductId())
                 .setQuantity(qty)

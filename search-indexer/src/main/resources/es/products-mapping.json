@@ -1,0 +1,18 @@
+{
+  "properties": {
+    "name": {
+      "type": "text",
+      "analyzer": "vi_fold",
+      "search_analyzer": "vi_fold"
+    },
+    "description": {
+      "type": "text",
+      "analyzer": "vi_fold",
+      "search_analyzer": "vi_fold"
+    },
+    "price": { "type": "double" },
+    "category": { "type": "keyword" },
+    "stock": { "type": "integer" },
+    "updatedAt": { "type": "date" }
+  }
+}

@@ -69,6 +69,15 @@ http://localhost:5173
   giữ key nên giữ thứ tự. Chỉ replay event lỗi tạm thời; poison-pill (payload hỏng) replay sẽ vào DLQ lại.
 - Thử nhanh: `docker stop elasticsearch` → tạo SP → `docker start elasticsearch` → replay → search thấy.
 
+## Tìm kiếm tiếng Việt (CocCoc tokenizer)
+
+- Elasticsearch 8.7 build kèm plugin `elasticsearch-analysis-vietnamese` 8.7.0 + native lib
+  tự biên dịch từ `coccoc-tokenizer` (Docker multi-stage, xem `elasticsearch/Dockerfile`).
+- Index `products` dùng analyzer tự định nghĩa `vi_fold` = tokenizer `vi_tokenizer`
+  + `lowercase` + `asciifolding` → tách từ ghép chuẩn ("điện thoại" = 1 token),
+  gõ có dấu hay không dấu đều ra ("dien thoai" ≡ "điện thoại").
+- Index tự tạo lúc indexer khởi động (`IndexInitializer`); đổi mapping = xóa index rồi restart.
+
 ## Câu hỏi phỏng vấn thường gặp (học thuộc để demo)
 
 1. **Sao không ghi thẳng vào ES?** — Để write nhanh/ổn định, read scale riêng, có log CDC replay khi ES hỏng.
