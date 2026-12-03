@@ -33,6 +33,7 @@ public class ProductService {
         p.setDescription(req.description());
         p.setPrice(req.price());
         p.setCategory(req.category());
+        p.setBrand(req.brand());
         return repository.save(p);
     }
 
@@ -45,6 +46,7 @@ public class ProductService {
         p.setDescription(req.description());
         p.setPrice(req.price());
         p.setCategory(req.category());
+        p.setBrand(req.brand());
         return repository.save(p);
     }
 }

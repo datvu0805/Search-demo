@@ -42,6 +42,7 @@ public class SeedRunner implements CommandLineRunner {
         String[] categories = {"dien-tu", "thoi-trang", "sach", "gia-dung"};
         String[] descs = {"Hàng chính hãng, bảo hành 12 tháng", "Mẫu mới, bán chạy nhất tháng",
                 "Giá tốt cho sinh viên", "Bản giới hạn, số lượng có hạn", "Nhập khẩu trực tiếp"};
+        String[] brands = {"apple", "samsung", "xiaomi", "nike", "adidas", "viet-brand"};
 
         Random rd = new Random(42); // seed cố định để dữ liệu ổn định giữa các lần demo
         List<Product> batch = new ArrayList<>(COUNT);
@@ -51,6 +52,7 @@ public class SeedRunner implements CommandLineRunner {
             p.setDescription(descs[rd.nextInt(descs.length)] + " (mã " + i + ")");
             p.setPrice(BigDecimal.valueOf(50_000 + rd.nextInt(50_000_000)).setScale(0, RoundingMode.HALF_UP));
             p.setCategory(categories[rd.nextInt(categories.length)]);
+            p.setBrand(brands[rd.nextInt(brands.length)]);
             batch.add(p);
         }
         repository.saveAll(batch);

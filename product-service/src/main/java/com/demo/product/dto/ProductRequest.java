@@ -14,5 +14,6 @@ public record ProductRequest(
         @NotBlank(message = "name không được trống") String name,
         String description,
         @Positive(message = "price phải > 0") BigDecimal price,
-        String category) {
+        String category,
+        String brand) {
 }

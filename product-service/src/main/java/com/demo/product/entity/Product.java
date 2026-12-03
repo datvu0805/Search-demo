@@ -36,6 +36,9 @@ public class Product {
     /** Danh mục, dùng filter exact-match (keyword). */
     private String category;
 
+    /** Thương hiệu, dùng filter exact-match (keyword) — học từ search-service e-commerce. */
+    private String brand;
+
     /** Thời điểm cập nhật, dùng để xử lý event đến trễ (chỉ nhận event mới hơn). */
     private Instant updatedAt;
 
@@ -56,5 +59,7 @@ public class Product {
     public void setPrice(BigDecimal price) { this.price = price; }
     public String getCategory() { return category; }
     public void setCategory(String category) { this.category = category; }
+    public String getBrand() { return brand; }
+    public void setBrand(String brand) { this.brand = brand; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

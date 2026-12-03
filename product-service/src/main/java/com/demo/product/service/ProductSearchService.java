@@ -5,6 +5,8 @@ import co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery;
 import co.elastic.clients.json.JsonData;
 import com.demo.product.dto.SearchPage;
 import com.demo.product.search.ProductDoc;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.elasticsearch.NoSuchIndexException;
@@ -12,9 +14,12 @@ import org.springframework.data.elasticsearch.client.elc.NativeQuery;
 import org.springframework.data.elasticsearch.client.elc.NativeQueryBuilder;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.SearchHits;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -22,11 +27,22 @@ import java.util.List;
  * <p>
  * - Controller chỉ nhận param/validate, mọi cách dựng query nằm ở đây.
  * - q trống = match-all (để trang admin liệt kê).
- * - q có chữ = multi-match name (boost x2) + description.
- * - category/minPrice/maxPrice/inStock là filter (không ảnh hưởng điểm relevance).
+ * - q có chữ = multi-match kiểu e-commerce: {@code name^3 + searchText +
+ *   nameNoaccent^2 + name.standard + description} với fuzziness AUTO
+ *   (gõ sai 1-2 ký tự vẫn ra) và operator AND (đủ từ mới match, đỡ nhiễu).
+ * - category/brand/minPrice/maxPrice/inStock là filter (không ảnh hưởng điểm relevance).
+ * - sort mặc định khi có q = relevance (điểm ES); sort newest/priceAsc/priceDesc/bestseller
+ *   khi user chọn. Mọi sort đều tie-break _id để cursor ổn định.
+ * - Chặn deep-paging (from &gt; 1000): dùng search_after để đi tiếp.
  */
 @Service
 public class ProductSearchService {
+
+    /** ES từ chối from sâu: ép dùng cursor thay vì page lớn (học từ e-commerce MAX_FROM). */
+    static final long MAX_FROM = 1000L;
+    static final int MAX_SIZE = 50;
+
+    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final ElasticsearchOperations es;
 
@@ -34,21 +50,44 @@ public class ProductSearchService {
         this.es = es;
     }
 
-    public SearchPage search(String q, String category, BigDecimal minPrice, BigDecimal maxPrice,
-                             Boolean inStock, String sort, int page, int size) {
+    public SearchPage search(String q, String category, String brand,
+                             BigDecimal minPrice, BigDecimal maxPrice,
+                             Boolean inStock, String warehouseId,
+                             String sort, int page, int size,
+                             String searchAfter) {
         int safePage = Math.max(page, 0);
-        int safeSize = Math.min(Math.max(size, 1), 100);
+        int safeSize = Math.min(Math.max(size, 1), MAX_SIZE);
+        long from = (long) safePage * safeSize;
+        boolean hasCursor = searchAfter != null && !searchAfter.isBlank();
+        if (!hasCursor && from > MAX_FROM) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Trang qua sau (from=" + from + "): dung searchAfter de di tiep, khong dung page lon");
+        }
+        if (hasCursor && safePage != 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "searchAfter di kem page=0 (cursor da dinh vi trang, khong cong don offset)");
+        }
 
+        Sort springSort = toSort(sort, q);
         NativeQueryBuilder nb = NativeQuery.builder()
-                .withPageable(PageRequest.of(safePage, safeSize, toSort(sort)));
+                .withPageable(springSort == null
+                        ? PageRequest.of(safePage, safeSize)
+                        : PageRequest.of(safePage, safeSize, springSort));
 
         if (q == null || q.isBlank()) {
             nb.withQuery(qb -> qb.matchAll(ma -> ma));
         } else {
             String keyword = q.strip();
-            // Khớp từ gộp CocCoc (boost cao) + khớp từng từ đơn (recall: gõ "dien" vẫn ra "Điện thoại").
-            nb.withQuery(qb -> qb.multiMatch(m -> m.fields("name^2", "name.standard", "description", "description.standard")
-                    .query(keyword)));
+            // Khớp từ gộp CocCoc (boost cao) + gộp searchText + bản bỏ dấu +
+            // từng từ đơn (recall: gõ "dien" vẫn ra "Điện thoại") + mô tả.
+            // Fuzziness AUTO: sai 1-2 ký tự vẫn ra. Operator AND: đủ từ mới match.
+            nb.withQuery(qb -> qb.multiMatch(m -> m
+                    .fields("name^3", "searchText", "nameNoaccent^2",
+                            "name.standard", "description", "description.standard")
+                    .query(keyword)
+                    .fuzziness("AUTO")
+                    .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.And)
+                    .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
         }
 
         // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.
@@ -56,6 +95,10 @@ public class ProductSearchService {
         if (category != null && !category.isBlank()) {
             String c = category.strip();
             filters.filter(fb -> fb.term(t -> t.field("category").value(FieldValue.of(c))));
+        }
+        if (brand != null && !brand.isBlank()) {
+            String b = brand.strip();
+            filters.filter(fb -> fb.term(t -> t.field("brand").value(FieldValue.of(b))));
         }
         if (minPrice != null || maxPrice != null) {
             filters.filter(fb -> fb.range(r -> {
@@ -70,16 +113,32 @@ public class ProductSearchService {
             }));
         }
         if (Boolean.TRUE.equals(inStock)) {
-            filters.filter(fb -> fb.range(r -> r.field("stock").gt(JsonData.of(0))));
+            if (warehouseId != null && !warehouseId.isBlank()) {
+                // Lọc đúng 1 kho kiểu e-commerce: entry nested của kho đó còn hàng.
+                String w = warehouseId.strip();
+                filters.filter(fb -> fb.nested(n -> n.path("stockByWarehouse")
+                        .query(qb -> qb.bool(b -> b
+                                .filter(f -> f.term(t -> t.field("stockByWarehouse.warehouseId")
+                                        .value(FieldValue.of(w))))
+                                .filter(f -> f.term(t -> t.field("stockByWarehouse.inStock")
+                                        .value(FieldValue.of(true))))))));
+            } else {
+                filters.filter(fb -> fb.range(r -> r.field("stock").gt(JsonData.of(0))));
+            }
         }
         BoolQuery combined = filters.build();
         if (!combined.filter().isEmpty()) {
             nb.withFilter(qb -> qb.bool(combined));
         }
 
+        NativeQuery query = nb.build();
+        if (hasCursor) {
+            query.setSearchAfter(parseSearchAfter(searchAfter));
+        }
+
         SearchHits<ProductDoc> hits;
         try {
-            hits = es.search(nb.build(), ProductDoc.class);
+            hits = es.search(query, ProductDoc.class);
         } catch (NoSuchIndexException e) {
             // Index chưa có vì CDC chưa đẩy doc nào sang (vừa deploy / connector chưa chạy).
             return new SearchPage(List.of(), 0, safePage, safeSize);
@@ -88,11 +147,75 @@ public class ProductSearchService {
         return new SearchPage(content, hits.getTotalHits(), safePage, safeSize);
     }
 
-    private static Sort toSort(String sort) {
+    /**
+     * Gợi ý gõ trước (suggest-as-you-type) — hơn cả e-commerce (bên đó mới
+     * khai báo field mà chưa có endpoint dùng): bool_prefix trên
+     * name để gõ dở chữ vẫn gợi ý ngay, không cần đổi mapping.
+     */
+    public List<String> suggest(String q, int size) {
+        int safeSize = Math.min(Math.max(size, 1), 10);
+        if (q == null || q.isBlank()) {
+            return List.of();
+        }
+        String keyword = q.strip();
+        NativeQuery query = NativeQuery.builder()
+                .withQuery(qb -> qb.multiMatch(m -> m
+                        .fields("name^3", "name.standard", "searchText")
+                        .query(keyword)
+                        .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BoolPrefix)))
+                .withPageable(PageRequest.of(0, safeSize))
+                .build();
+        try {
+            SearchHits<ProductDoc> hits = es.search(query, ProductDoc.class);
+            List<String> out = new ArrayList<>();
+            for (var h : hits) {
+                String name = h.getContent().getName();
+                if (name != null && !out.contains(name)) {
+                    out.add(name);
+                }
+            }
+            return out;
+        } catch (NoSuchIndexException e) {
+            return List.of();
+        }
+    }
+
+    /**
+     * sort = "score" (mặc định khi có q) → null = relevance của ES.
+     * Các sort còn lại đều tie-break pid (keyword copy của _id,
+     * vì ES cấm sort trực tiếp _id) để thứ tự ổn định cho cursor.
+     */
+    private static Sort toSort(String sort, String q) {
+        boolean hasQuery = q != null && !q.isBlank();
+        if (sort == null || sort.isBlank() || "score".equals(sort)) {
+            // Có q mà không chọn sort → relevance. Không q (trang admin) → newest.
+            if (hasQuery) {
+                return null;
+            }
+            return Sort.by(Sort.Direction.DESC, "updatedAt").and(Sort.by(Sort.Direction.ASC, "pid"));
+        }
         return switch (sort) {
-            case "price_asc" -> Sort.by(Sort.Direction.ASC, "price");
-            case "price_desc" -> Sort.by(Sort.Direction.DESC, "price");
-            default -> Sort.by(Sort.Direction.DESC, "updatedAt"); // "newest"
+            case "price_asc" -> Sort.by(Sort.Direction.ASC, "price").and(Sort.by(Sort.Direction.ASC, "pid"));
+            case "price_desc" -> Sort.by(Sort.Direction.DESC, "price").and(Sort.by(Sort.Direction.ASC, "pid"));
+            case "bestseller" -> Sort.by(Sort.Direction.DESC, "stock").and(Sort.by(Sort.Direction.ASC, "pid"));
+            default -> Sort.by(Sort.Direction.DESC, "updatedAt").and(Sort.by(Sort.Direction.ASC, "pid")); // "newest"
         };
+    }
+
+    private static List<Object> parseSearchAfter(String raw) {
+        try {
+            List<Object> list = MAPPER.readValue(raw, new TypeReference<List<Object>>() {
+            });
+            if (list.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                        "searchAfter phai la JSON array khong rong (vi du: [\"2026-01-01\", \"123\"])");
+            }
+            return list;
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "searchAfter phai la JSON array (vi du: [\"2026-01-01\", \"123\"])", e);
+        }
     }
 }

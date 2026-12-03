@@ -9,9 +9,7 @@ import net.devh.boot.grpc.client.inject.GrpcClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
-import org.springframework.data.elasticsearch.core.document.Document;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
-import org.springframework.data.elasticsearch.core.query.UpdateQuery;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -69,6 +67,7 @@ public class ProductIndexService {
 
         String id = after.path("id").asText();
         Instant eventTime = instantOf(after.path("updatedAt"));
+        long eventVersion = eventTime.toEpochMilli();
 
         // Giữ stock hiện có: doc cũ còn thì lấy, chưa có thì hỏi inventory-service qua gRPC.
         ProductDocument existing = null;
@@ -85,28 +84,67 @@ public class ProductIndexService {
             log.info("[cdc] bo qua event product cu cho id={}", id);
             return;
         }
+        // Version guard kiểu e-commerce: replay/out-of-order không ghi đè version mới hơn.
+        if (existing != null && existing.getProductVersion() != null
+                && existing.getProductVersion() > eventVersion) {
+            log.info("[cdc] bo qua event product version cu cho id={}", id);
+            return;
+        }
         Integer stock = existing != null ? existing.getStock() : null;
+        java.util.List<java.util.Map<String, Object>> entries =
+                existing != null ? existing.getStockByWarehouse() : null;
+        if (stock == null || entries == null) {
+            // Enrich tồn kho qua REST inventory-service để snapshot cũng đủ
+            // nested ngay từ đầu (không phụ thuộc thứ tự event product/inventory).
+            StockRow row = fetchInventoryRow(id);
+            if (row != null) {
+                if (entries == null) {
+                    java.util.Map<String, Object> e = new java.util.LinkedHashMap<>();
+                    e.put("warehouseId", row.warehouseId() != null ? row.warehouseId() : "kho-chinh");
+                    e.put("qty", row.quantity());
+                    e.put("inStock", row.quantity() > 0);
+                    entries = java.util.List.of(e);
+                }
+                if (stock == null) {
+                    stock = row.quantity();
+                }
+            }
+        }
         if (stock == null) {
             stock = fetchStock(id);
         }
 
+        String name = after.path("name").asText("");
+        String description = after.path("description").asText("");
         ProductDocument doc = new ProductDocument();
         doc.setId(id);
-        doc.setName(after.path("name").asText(""));
-        doc.setDescription(after.path("description").asText(""));
+        doc.setPid(id);
+        doc.setName(name);
+        doc.setDescription(description);
+        doc.setSearchText(joinNonBlank(name, description));
+        doc.setNameNoaccent(stripAccents(name));
+        doc.setBrand(nullableText(after, "brand"));
         doc.setPrice(after.path("price").asDouble(0));
         doc.setCategory(after.path("category").asText(null));
         doc.setStock(stock);
+        doc.setStockByWarehouse(entries);
+        doc.setProductVersion(eventVersion);
+        if (existing != null) {
+            doc.setStockVersion(existing.getStockVersion());
+        }
         doc.setUpdatedAt(eventTime);
 
         es.save(doc);
     }
 
     /**
-     * Xử lý 1 event Debezium của bảng inventory: chỉ patch field stock của document ES.
+     * Xử lý 1 event Debezium của bảng inventory: gộp tồn theo kho vào document ES.
      * <p>
-     * - Dùng partial-update (không upsert) để không tạo doc "ma" thiếu name/price
-     *   khi event inventory đến trước event product, và không ghi đè khi product đã bị xóa.
+     * - Read-modify-write (kiểu e-commerce): đọc doc hiện có, thay entry của kho này,
+     *   giữ nguyên entry các kho khác, tổng stock = tổng qty.
+     * - Doc chưa có (event inventory đến trước product, hoặc product đã bị xóa)
+     *   thì bỏ qua — product event đến sau sẽ enrich tổng qua gRPC, inventory
+     *   event tiếp theo sẽ dựng entry kho.
      */
     public void applyInventoryEvent(JsonNode payload) throws Exception {
         String op = payload.path("op").asText("");
@@ -114,34 +152,86 @@ public class ProductIndexService {
 
         String productId;
         int qty;
+        String warehouseId;
         if ("d".equals(op) || after.isMissingNode() || after.isNull()) {
-            // Xóa dòng tồn kho = coi như hết hàng (giữ doc product để search vẫn thấy).
+            // Xóa dòng tồn kho = kho đó về 0 (giữ doc product để search vẫn thấy).
             productId = payload.path("before").path("product_id").asText(null);
             if (productId == null) {
                 return;
             }
             qty = 0;
+            warehouseId = warehouseOf(payload.path("before"));
         } else {
             productId = after.path("product_id").asText();
             qty = after.path("quantity").asInt(0);
+            warehouseId = warehouseOf(after);
         }
 
-        Document doc = Document.create();
-        doc.put("stock", qty);
-        doc.put("updatedAt", Instant.now().truncatedTo(ChronoUnit.MILLIS).toString());
-        UpdateQuery update = UpdateQuery.builder(productId)
-                .withDocument(doc)
-                .withDocAsUpsert(false) // doc chưa có thì thôi, đợi event product tạo
-                .build();
+        ProductDocument existing;
         try {
-            es.update(update, PRODUCTS);
+            existing = es.get(productId, ProductDocument.class);
         } catch (Exception e) {
             if (EsErrorClassifier.isNotFound(e)) {
                 log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau)", productId);
-            } else {
-                throw e;
+                return;
+            }
+            throw e;
+        }
+        if (existing == null) {
+            log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau)", productId);
+            return;
+        }
+
+        long nowVersion = Instant.now().truncatedTo(ChronoUnit.MILLIS).toEpochMilli();
+        if (existing.getStockVersion() != null && existing.getStockVersion() > nowVersion) {
+            log.info("[cdc] bo qua event inventory cu cho id={}", productId);
+            return;
+        }
+
+        java.util.List<java.util.Map<String, Object>> entries = new java.util.ArrayList<>();
+        if (existing.getStockByWarehouse() != null) {
+            for (java.util.Map<String, Object> e : existing.getStockByWarehouse()) {
+                if (e != null && !warehouseId.equals(String.valueOf(e.get("warehouseId")))) {
+                    entries.add(new java.util.LinkedHashMap<>(e));
+                }
             }
         }
+        java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
+        entry.put("warehouseId", warehouseId);
+        entry.put("qty", qty);
+        entry.put("inStock", qty > 0);
+        entries.add(entry);
+
+        int total = 0;
+        for (java.util.Map<String, Object> e : entries) {
+            Object q = e.get("qty");
+            if (q instanceof Number n) {
+                total += n.intValue();
+            }
+        }
+        existing.setStock(total);
+        existing.setStockByWarehouse(entries);
+        existing.setStockVersion(nowVersion);
+        existing.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
+        es.save(existing);
+    }
+
+    /** warehouse_id từ event CDC, thiếu/null thì về kho mặc định. */
+    private static String warehouseOf(JsonNode node) {
+        if (node != null && node.has("warehouse_id") && !node.path("warehouse_id").isNull()) {
+            String v = node.path("warehouse_id").asText("");
+            if (!v.isBlank()) {
+                return v;
+            }
+        }
+        // Debezium có thể trả về tên cột warehouseId (camelCase) tùy cấu hình.
+        if (node != null && node.has("warehouseId") && !node.path("warehouseId").isNull()) {
+            String v = node.path("warehouseId").asText("");
+            if (!v.isBlank()) {
+                return v;
+            }
+        }
+        return "kho-chinh";
     }
 
     /**
@@ -158,6 +248,37 @@ public class ProductIndexService {
         return Instant.now().truncatedTo(ChronoUnit.MILLIS);
     }
 
+    /**
+     * Bỏ dấu tiếng Việt cho field dự phòng nameNoaccent (học từ e-commerce
+     * ProductDocument.stripAccents): NFD tách combining marks rồi xóa,
+     * riêng đ/Đ phải map tay vì NFD không tách được.
+     * Bỏ dấu "thật" vẫn do asciifolding 2 phía index+query lo.
+     */
+    static String stripAccents(String input) {
+        if (input == null) return null;
+        String normalized = java.text.Normalizer
+                .normalize(input, java.text.Normalizer.Form.NFD)
+                .replaceAll("\\p{M}+", "");
+        return normalized.replace('đ', 'd').replace('Đ', 'D');
+    }
+
+    private static String joinNonBlank(String... parts) {
+        StringBuilder sb = new StringBuilder();
+        for (String p : parts) {
+            if (p != null && !p.isBlank()) {
+                if (sb.length() > 0) sb.append(' ');
+                sb.append(p.strip());
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String nullableText(JsonNode node, String field) {
+        if (node == null || !node.has(field) || node.path(field).isNull()) return null;
+        String v = node.path(field).asText("");
+        return v.isBlank() ? null : v;
+    }
+
     /** Hỏi tồn kho hiện tại qua gRPC; lỗi thì trả null để event inventory patch sau. */
     private Integer fetchStock(String productId) {
         try {
@@ -166,6 +287,43 @@ public class ProductIndexService {
                     InventoryProto.GetStockRequest.newBuilder().setProductId(pid).build()).getQuantity();
         } catch (Exception e) {
             log.info("[cdc] gRPC getStock({}) that bai, de stock null: {}", productId, e.getMessage());
+            return null;
+        }
+    }
+
+    /** Dòng tồn kho đọc từ REST inventory-service (đủ warehouseId cho nested). */
+    private record StockRow(int quantity, String warehouseId) {
+    }
+
+    private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newHttpClient();
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    /**
+     * Đọc 1 dòng tồn kho qua REST inventory-service.
+     * Dùng khi product event đến mà doc ES chưa có nested (snapshot out-of-order):
+     * có warehouseId nên dựng được entry kho ngay, không phải đợi event inventory.
+     */
+    private StockRow fetchInventoryRow(String productId) {
+        String base = System.getenv("INVENTORY_HTTP_URL");
+        if (base == null || base.isBlank()) {
+            base = "http://localhost:8082";
+        }
+        try {
+            var req = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create(base + "/api/inventory/" + productId))
+                    .timeout(java.time.Duration.ofSeconds(3))
+                    .GET()
+                    .build();
+            var resp = HTTP.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                return null;
+            }
+            JsonNode node = JSON.readTree(resp.body());
+            return new StockRow(node.path("quantity").asInt(0),
+                    nullableText(node, "warehouseId"));
+        } catch (Exception e) {
+            log.debug("[cdc] REST inventory({}) that bai: {}", productId, e.getMessage());
             return null;
         }
     }

@@ -16,6 +16,7 @@ const CATEGORIES = [
   { value: 'gia-dung', label: 'Gia dụng' },
 ]
 const PAGE_SIZE = 10
+const BRANDS = ['apple', 'samsung', 'xiaomi', 'nike', 'adidas', 'viet-brand']
 
 const vnd = (n) => `${Number(n || 0).toLocaleString('vi-VN')}đ`
 
@@ -39,7 +40,10 @@ function SearchPage({ notice }) {
   const [minPrice, setMinPrice] = useState('')
   const [maxPrice, setMaxPrice] = useState('')
   const [inStock, setInStock] = useState(false)
-  const [sort, setSort] = useState('newest')
+  const [brand, setBrand] = useState('')
+  const [warehouseId, setWarehouseId] = useState('')
+  const [sort, setSort] = useState('score')
+  const [suggests, setSuggests] = useState([])
   const [page, setPage] = useState(0)
   const [data, setData] = useState({ content: [], total: 0 })
   const [loading, setLoading] = useState(false)
@@ -50,9 +54,11 @@ function SearchPage({ notice }) {
     try {
       const params = new URLSearchParams({ q, sort, page: p, size: PAGE_SIZE })
       if (category) params.set('category', category)
+      if (brand) params.set('brand', brand)
       if (minPrice) params.set('minPrice', minPrice)
       if (maxPrice) params.set('maxPrice', maxPrice)
       if (inStock) params.set('inStock', 'true')
+      if (warehouseId.trim()) params.set('warehouseId', warehouseId.trim())
       const [result, status] = await Promise.all([
         api(`/api/products/search?${params}`),
         api('/api/health/sync-status').catch(() => null),
@@ -67,6 +73,18 @@ function SearchPage({ notice }) {
 
   useEffect(() => { doSearch(0) }, [])
 
+  // Gợi ý gõ trước: gõ ≥2 ký tự thì hỏi /suggest (debounce nhẹ 250ms).
+  useEffect(() => {
+    if (q.trim().length < 2) { setSuggests([]); return }
+    const t = setTimeout(async () => {
+      try {
+        const r = await api(`/api/products/suggest?q=${encodeURIComponent(q.trim())}&size=8`)
+        setSuggests(r.suggestions || [])
+      } catch { /* bỏ qua, search chính vẫn chạy */ }
+    }, 250)
+    return () => clearTimeout(t)
+  }, [q])
+
   const totalPages = Math.max(1, Math.ceil((data.total || 0) / PAGE_SIZE))
   const catLabel = (v) => CATEGORIES.find((c) => c.value === v)?.label || v
 
@@ -77,9 +95,13 @@ function SearchPage({ notice }) {
         <div className="searchbar">
           <input
             value={q} onChange={(e) => setQ(e.target.value)}
-            placeholder="Nhập tên sản phẩm… (trống = liệt kê tất cả)"
+            placeholder="Nhập tên sản phẩm… (gõ sai chính tả vẫn ra, trống = liệt kê tất cả)"
             onKeyDown={(e) => e.key === 'Enter' && doSearch(0)}
+            list="suggest-list"
           />
+          <datalist id="suggest-list">
+            {suggests.map((s) => <option key={s} value={s} />)}
+          </datalist>
           <button className="primary" onClick={() => doSearch(0)} disabled={loading}>
             {loading ? 'Đang tìm…' : 'Tìm kiếm'}
           </button>
@@ -88,13 +110,20 @@ function SearchPage({ notice }) {
           <select value={category} onChange={(e) => setCategory(e.target.value)}>
             {CATEGORIES.map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
           </select>
+          <select value={brand} onChange={(e) => setBrand(e.target.value)}>
+            <option value="">Mọi thương hiệu</option>
+            {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
           <input value={minPrice} onChange={(e) => setMinPrice(e.target.value)} placeholder="Giá từ" type="number" style={{ width: 120 }} />
           <input value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} placeholder="Giá đến" type="number" style={{ width: 120 }} />
           <label className="check"><input type="checkbox" checked={inStock} onChange={(e) => setInStock(e.target.checked)} /> Còn hàng</label>
+          <input value={warehouseId} onChange={(e) => setWarehouseId(e.target.value)} placeholder="Mã kho (vd: kho-chinh)" style={{ width: 160 }} />
           <select value={sort} onChange={(e) => setSort(e.target.value)}>
+            <option value="score">Liên quan nhất</option>
             <option value="newest">Mới nhất</option>
             <option value="price_asc">Giá tăng dần</option>
             <option value="price_desc">Giá giảm dần</option>
+            <option value="bestseller">Bán chạy (tồn nhiều)</option>
           </select>
         </div>
       </div>
@@ -130,13 +159,14 @@ function SearchPage({ notice }) {
   )
 }
 
-const emptyForm = { id: '', name: '', description: '', price: '', category: 'dien-tu' }
+const emptyForm = { id: '', name: '', description: '', price: '', category: 'dien-tu', brand: '' }
 
 function AdminPage({ onSaved }) {
   const [items, setItems] = useState([])
   const [form, setForm] = useState(emptyForm)
-  const [stockForm, setStockForm] = useState({ productId: '', quantity: '' })
+  const [stockForm, setStockForm] = useState({ productId: '', quantity: '', warehouseId: '' })
   const [dlq, setDlq] = useState(null)
+  const [reconcile, setReconcile] = useState(null)
 
   async function reload() {
     const result = await api(`/api/products/search?q=&page=0&size=${PAGE_SIZE}&sort=newest`)
@@ -161,7 +191,7 @@ function AdminPage({ onSaved }) {
 
   async function save(e) {
     e.preventDefault()
-    const body = { name: form.name, description: form.description, price: Number(form.price), category: form.category }
+    const body = { name: form.name, description: form.description, price: Number(form.price), category: form.category, brand: form.brand || null }
     if (form.id) {
       await api(`/api/products/${form.id}`, { method: 'PUT', body: JSON.stringify(body) })
     } else {
@@ -183,10 +213,14 @@ function AdminPage({ onSaved }) {
     e.preventDefault()
     await api('/api/inventory', {
       method: 'POST',
-      body: JSON.stringify({ productId: Number(stockForm.productId), quantity: Number(stockForm.quantity) })
+      body: JSON.stringify({ productId: Number(stockForm.productId), quantity: Number(stockForm.quantity), warehouseId: stockForm.warehouseId.trim() || null })
     })
-    setStockForm({ productId: '', quantity: '' })
+    setStockForm({ productId: '', quantity: '', warehouseId: '' })
     onSaved('Đã nhập kho')
+  }
+
+  async function runReconcile() {
+    setReconcile(await api('/api/health/reconcile?sampleSize=100'))
   }
 
   return (
@@ -202,6 +236,12 @@ function AdminPage({ onSaved }) {
                 {CATEGORIES.filter((c) => c.value).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
               </select>
             </div>
+            <div className="row2">
+              <select value={form.brand} onChange={(e) => set('brand', e.target.value)}>
+                <option value="">Không rõ thương hiệu</option>
+                {BRANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+              </select>
+            </div>
             <input value={form.description} onChange={(e) => set('description', e.target.value)} placeholder="Mô tả (không bắt buộc)" />
             <div style={{ display: 'flex', gap: 8 }}>
               <button type="submit" className="primary">Lưu</button>
@@ -214,6 +254,7 @@ function AdminPage({ onSaved }) {
           <form onSubmit={saveStock} className="form">
             <input value={stockForm.productId} onChange={(e) => setStockForm((s) => ({ ...s, productId: e.target.value }))} placeholder="ID sản phẩm" type="number" required />
             <input value={stockForm.quantity} onChange={(e) => setStockForm((s) => ({ ...s, quantity: e.target.value }))} placeholder="Số lượng" type="number" min="0" required />
+            <input value={stockForm.warehouseId} onChange={(e) => setStockForm((s) => ({ ...s, warehouseId: e.target.value }))} placeholder="Mã kho (trống = kho-chinh)" />
             <div><button type="submit" className="primary">Nhập kho</button></div>
           </form>
           <p className="muted">Tồn kho nằm ở inventory-service. Đổi số lượng → CDC đẩy sang ES sau vài giây.</p>
@@ -236,13 +277,30 @@ function AdminPage({ onSaved }) {
         )}
       </div>
       <div className="card">
+        <h3>Đối soát PG vs ES</h3>
+        {reconcile ? (
+          <div>
+            <p className="muted">
+              PG: <b>{reconcile.pgTotal}</b> · ES: <b>{reconcile.esTotal}</b> · Lệch: <b>{reconcile.gap}</b> ·{' '}
+              Đã so mẫu: <b>{reconcile.checked}</b> · Sai lệch chi tiết: <b style={{ color: reconcile.mismatchedProductIds?.length ? '#b91c1c' : 'inherit' }}>{reconcile.mismatchedProductIds?.length || 0}</b>
+            </p>
+            {(reconcile.mismatchedProductIds?.length > 0) && (
+              <p className="muted">IDs lệch: {reconcile.mismatchedProductIds.slice(0, 20).join(', ')}{reconcile.mismatchedProductIds.length > 20 ? '…' : ''}</p>
+            )}
+          </div>
+        ) : (
+          <p className="muted">So tổng 2 bên + so mẫu price/category/brand từng bản ghi.</p>
+        )}
+        <button className="primary" onClick={runReconcile}>Đối soát 100 mẫu mới nhất</button>
+      </div>
+      <div className="card">
         <h3>Mới nhất</h3>
         {items.map((it) => (
           <div className="admin-item" key={it.id}>
             <div className="grow">
               <b>#{it.id} {it.name}</b> <span className="muted">— {vnd(it.price)}</span>
             </div>
-            <button className="ghost" onClick={() => setForm({ id: it.id, name: it.name, description: it.description || '', price: it.price, category: it.category })}>Sửa</button>
+            <button className="ghost" onClick={() => setForm({ id: it.id, name: it.name, description: it.description || '', price: it.price, category: it.category, brand: it.brand || '' })}>Sửa</button>
             <button className="danger" onClick={() => remove(it.id)}>Xóa</button>
           </div>
         ))}

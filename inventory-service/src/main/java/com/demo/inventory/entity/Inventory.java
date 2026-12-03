@@ -21,6 +21,13 @@ public class Inventory {
     /** Số lượng tồn. */
     private int quantity;
 
+    /**
+     * Mã kho của dòng tồn này (kiểu e-commerce: stockByWarehouse).
+     * Demo hiện tại mỗi product 1 kho; cấu trúc ES đã là nested để sau này
+     * tách khóa chính composite (productId + warehouseId) mà không đổi mapping.
+     */
+    private String warehouseId;
+
     private Instant updatedAt;
 
     @PrePersist
@@ -33,5 +40,7 @@ public class Inventory {
     public void setProductId(Long productId) { this.productId = productId; }
     public int getQuantity() { return quantity; }
     public void setQuantity(int quantity) { this.quantity = quantity; }
+    public String getWarehouseId() { return warehouseId; }
+    public void setWarehouseId(String warehouseId) { this.warehouseId = warehouseId; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

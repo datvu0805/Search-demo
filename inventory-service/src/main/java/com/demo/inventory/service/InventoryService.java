@@ -16,6 +16,9 @@ import org.springframework.web.server.ResponseStatusException;
 @Service
 public class InventoryService {
 
+    /** Kho mặc định khi client không chỉ định (seed + dữ liệu cũ đều về đây). */
+    public static final String DEFAULT_WAREHOUSE = "kho-chinh";
+
     private final InventoryRepository repository;
 
     public InventoryService(InventoryRepository repository) {
@@ -25,12 +28,23 @@ public class InventoryService {
     /** Nhập/cập nhật tồn kho (ghi đè số lượng hiện tại). */
     @Transactional
     public Inventory upsertStock(Long productId, int quantity) {
+        return upsertStock(productId, quantity, null);
+    }
+
+    /** Nhập/cập nhật tồn kho cho 1 kho cụ thể (null = kho mặc định). */
+    @Transactional
+    public Inventory upsertStock(Long productId, int quantity, String warehouseId) {
         Inventory inv = repository.findById(productId).orElseGet(() -> {
             Inventory n = new Inventory();
             n.setProductId(productId);
             return n;
         });
         inv.setQuantity(quantity);
+        if (warehouseId != null && !warehouseId.isBlank()) {
+            inv.setWarehouseId(warehouseId.strip());
+        } else if (inv.getWarehouseId() == null || inv.getWarehouseId().isBlank()) {
+            inv.setWarehouseId(DEFAULT_WAREHOUSE);
+        }
         return repository.save(inv);
     }
 

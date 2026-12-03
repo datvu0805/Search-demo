@@ -41,6 +41,7 @@ public class InventorySeedRunner implements CommandLineRunner {
             Inventory inv = new Inventory();
             inv.setProductId(id);
             inv.setQuantity(rd.nextInt(100)); // 0..99, có cả hết hàng để demo filter inStock
+            inv.setWarehouseId(com.demo.inventory.service.InventoryService.DEFAULT_WAREHOUSE);
             batch.add(inv);
         }
         repository.saveAll(batch);

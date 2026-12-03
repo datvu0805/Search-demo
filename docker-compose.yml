@@ -99,6 +99,7 @@ services:
       context: .
       dockerfile: ./elasticsearch/Dockerfile
     container_name: elasticsearch
+    restart: unless-stopped
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false # Tắt bảo mật cho demo nhẹ, KHÔNG dùng ở production
@@ -107,6 +108,12 @@ services:
       - "9200:9200"
     volumes:
       - es-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
 
   # ===== 3 service Java: build bằng image Maven rồi chạy bằng JRE =====
   product-service:
@@ -114,10 +121,14 @@ services:
       context: .
       dockerfile: ./product-service/Dockerfile
     container_name: product-service
+    restart: unless-stopped
     depends_on:
-      - productdb
-      - kafka
-      - elasticsearch
+      elasticsearch:
+        condition: service_healthy
+      productdb:
+        condition: service_started
+      kafka:
+        condition: service_started
     ports:
       - "8081:8081"
     environment:
@@ -144,15 +155,24 @@ services:
       context: .
       dockerfile: ./search-indexer/Dockerfile
     container_name: search-indexer
+    restart: unless-stopped
     depends_on:
-      - kafka
-      - elasticsearch
+      elasticsearch:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      inventory-service:
+        condition: service_started
     ports:
       - "8084:8084" # endpoint DLQ replay/stats + actuator
     environment:
       SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
       INVENTORY_GRPC_HOST: inventory-service
+      INVENTORY_HTTP_URL: http://inventory-service:8082
       KAFKA_BOOTSTRAP: kafka:9092
+      # Synonym index-time kiểu e-commerce: các rule cách nhau '|', mỗi rule 'a, b, c'.
+      # Đổi giá trị này = xóa volume es-data rồi up lại (reindex từ đầu).
+      SEARCH_SYNONYMS_LINES: "dtdd, dien thoai, smartphone|dt, dien thoai|may tinh, laptop, pc|tai nghe, headphone, earphone"
 
   # ===== Web React demo =====
   web:

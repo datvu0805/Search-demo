@@ -20,14 +20,17 @@ public class InventoryController {
         this.service = service;
     }
 
-    /** Body nhập kho: tồn của sản phẩm nào, số lượng bao nhiêu. */
-    public record StockRequest(@NotNull Long productId, @Min(0) int quantity) {
+    /** Body nhập kho: tồn của sản phẩm nào, số lượng bao nhiêu, ở kho nào. */
+    public record StockRequest(@NotNull Long productId, @Min(0) int quantity, String warehouseId) {
+        public StockRequest(@NotNull Long productId, @Min(0) int quantity) {
+            this(productId, quantity, null);
+        }
     }
 
     /** Nhập/cập nhật tồn kho (ghi đè số lượng hiện tại). */
     @PostMapping
     public Inventory upsert(@Valid @RequestBody StockRequest req) {
-        return service.upsertStock(req.productId(), req.quantity());
+        return service.upsertStock(req.productId(), req.quantity(), req.warehouseId());
     }
 
     /** Xem tồn kho hiện tại trong DB (để đối chiếu với ES). */

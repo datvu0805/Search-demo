@@ -34,7 +34,7 @@ không còn bước thủ công. Lần đầu cả 2 service tự seed ~500 sả
 
 # 3. Mở web demo
 http://localhost:5173
-# - Tab "Tìm kiếm": ô search + filter danh mục/giá/còn hàng + sort + phân trang
+# - Tab "Tìm kiếm": ô search + gợi ý gõ trước + filter danh mục/thương hiệu/giá/còn hàng + sort + phân trang
 # - Tab "Quản trị": thêm/sửa/xóa sản phẩm, nhập kho
 
 # 4. Thử luồng eventual consistency
@@ -69,13 +69,39 @@ http://localhost:5173
   giữ key nên giữ thứ tự. Chỉ replay event lỗi tạm thời; poison-pill (payload hỏng) replay sẽ vào DLQ lại.
 - Thử nhanh: `docker stop elasticsearch` → tạo SP → `docker start elasticsearch` → replay → search thấy.
 
-## Tìm kiếm tiếng Việt (CocCoc tokenizer)
+## Tìm kiếm tiếng Việt (CocCoc tokenizer + học từ e-commerce)
 
 - Elasticsearch 8.7 build kèm plugin `elasticsearch-analysis-vietnamese` 8.7.0 + native lib
   tự biên dịch từ `coccoc-tokenizer` (Docker multi-stage, xem `elasticsearch/Dockerfile`).
 - Index `products` dùng analyzer tự định nghĩa `vi_fold` = tokenizer `vi_tokenizer`
   + `lowercase` + `asciifolding` → tách từ ghép chuẩn ("điện thoại" = 1 token),
   gõ có dấu hay không dấu đều ra ("dien thoai" ≡ "điện thoại").
+- Query kiểu e-commerce (`ProductSearchService`): multi-match
+  `name^3 + searchText + nameNoaccent^2 + name.standard + description`
+  với `fuzziness: AUTO` (gõ sai 1-2 ký tự vẫn ra) và `operator: AND`.
+  Sort mặc định khi có từ khóa = relevance (điểm ES); thêm `bestseller`
+  (tồn nhiều lên trước) và `brand` filter.
+- Trang quá sâu (`page*size > 1000`) bị chặn 400: dùng cursor `searchAfter`
+  (kèm `page=0`) để đi tiếp — tránh deep-paging lệch/chậm.
+- `GET /api/products/suggest?q=` gợi ý gõ trước (prefix trên `name`,
+  không cần đổi mapping) — hơn cả e-commerce (bên đó mới khai báo field).
+- Mọi đọc/ghi ES đi qua alias `products-read` (tạo lúc indexer khởi động)
+  để sau này đổi mapping zero-downtime (tạo index mới + switch alias).
+  Đổi mapping/synonym hiện tại = xóa index (hoặc `docker compose down -v`) rồi restart.
+- Tồn kho theo từng kho (nested `stockByWarehouse`, kiểu e-commerce):
+  mỗi dòng inventory có `warehouseId` (mặc định `kho-chinh`), ES giữ entry
+  từng kho + tổng `stock`. Lọc `inStock=true&warehouseId=kho-chinh` chỉ lấy
+  hàng còn ở kho đó (nested query, không ảnh hưởng điểm relevance).
+- Đối soát read-model: `GET /api/health/reconcile?sampleSize=100` đếm tổng
+  PG vs ES + so mẫu price/category/brand từng bản ghi (có nút trên tab Quản trị).
+- Cursor PIT: `GET /api/products/search/cursor?...&size=20&cursor=` — trang đầu
+  không truyền cursor, các trang sau truyền `nextCursor`; cursor gắn với đúng
+  1 bộ lọc (đổi filter/sort thì bỏ cursor). Snapshot PIT 2 phút nên lật nhiều
+  trang không trùng/lệch dù có ghi mới giữa chừng; hết trang PIT tự đóng.
+- Synonym index-time qua env `SEARCH_SYNONYMS_LINES`
+  (ví dụ `"dtdd, dien thoai, smartphone|dt, dien thoai"` trong `docker-compose.yml`);
+  đổi synonym = reindex từ đầu. Đồng bộ 2 nguồn product/inventory có
+  version-guard (`productVersion`/`stockVersion`) chống event cũ ghi đè.
 - Index tự tạo lúc indexer khởi động (`IndexInitializer`); đổi mapping = xóa index rồi restart.
 
 ## Câu hỏi phỏng vấn thường gặp (học thuộc để demo)
