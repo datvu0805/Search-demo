@@ -124,6 +124,8 @@ public class ProductIndexService {
         doc.setSearchText(joinNonBlank(name, description));
         doc.setNameNoaccent(stripAccents(name));
         doc.setBrand(nullableText(after, "brand"));
+        doc.setBrandText(nullableText(after, "brand"));
+        doc.setAttributes(parseAttributes(after));
         doc.setPrice(after.path("price").asDouble(0));
         doc.setCategory(after.path("category").asText(null));
         doc.setStock(stock);
@@ -277,6 +279,47 @@ public class ProductIndexService {
         if (node == null || !node.has(field) || node.path(field).isNull()) return null;
         String v = node.path(field).asText("");
         return v.isBlank() ? null : v;
+    }
+
+    /**
+     * Parse cột attributes (TEXT JSON map {"size":"M","color":"do"}) thành
+     * nested [{name,value}]. Lỗi parse/mất cột → rỗng + warn, không chặn sync.
+     */
+    private static java.util.List<java.util.Map<String, String>> parseAttributes(JsonNode after) {
+        if (after == null || !after.has("attributes") || after.path("attributes").isNull()) {
+            return java.util.List.of();
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode n = after.path("attributes");
+            java.util.Map<String, String> map;
+            if (n.isTextual()) {
+                String raw = n.asText().strip();
+                if (raw.isEmpty()) {
+                    return java.util.List.of();
+                }
+                map = JSON.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<>() {
+                });
+            } else if (n.isObject()) {
+                map = JSON.convertValue(n, new com.fasterxml.jackson.core.type.TypeReference<>() {
+                });
+            } else {
+                return java.util.List.of();
+            }
+            java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<>(map.size());
+            for (var e : map.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) {
+                    continue;
+                }
+                java.util.Map<String, String> entry = new java.util.LinkedHashMap<>();
+                entry.put("name", e.getKey());
+                entry.put("value", e.getValue());
+                out.add(entry);
+            }
+            return out;
+        } catch (Exception ex) {
+            log.warn("[cdc] parse attributes that bai, bo qua: {}", ex.getMessage());
+            return java.util.List.of();
+        }
     }
 
     /** Hỏi tồn kho hiện tại qua gRPC; lỗi thì trả null để event inventory patch sau. */
