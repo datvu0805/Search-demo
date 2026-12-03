@@ -3,7 +3,6 @@ package com.demo.product.dto;
 import co.elastic.clients.elasticsearch._types.aggregations.Aggregate;
 
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 
 /**

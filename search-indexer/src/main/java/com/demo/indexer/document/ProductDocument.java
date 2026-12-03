@@ -64,7 +64,7 @@ public class ProductDocument {
     private String brand;
 
     /** Thương hiệu dạng text để tính điểm brand (query match brand_text^2). */
-    @Field(type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
+    @Field(name = "brand_text", type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
     private String brandText;
 
     /** Biến thể size/color (nested name/value), parse từ cột attributes JSON của Postgres. */

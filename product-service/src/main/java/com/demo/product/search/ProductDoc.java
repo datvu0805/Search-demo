@@ -47,7 +47,7 @@ public class ProductDoc {
     @Field(type = FieldType.Keyword)
     private String brand;
 
-    @Field(type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
+    @Field(name = "brand_text", type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
     private String brandText;
 
     @Field(type = FieldType.Nested)
