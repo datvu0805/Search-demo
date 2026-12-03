@@ -21,7 +21,7 @@ import java.time.Instant;
  *   {@code productVersion}/{@code stockVersion} (guard chống event cũ
  *   ghi đè khi replay 2 nguồn product/inventory độc lập).
  */
-@Document(indexName = "products")
+@Document(indexName = "products-v2")
 public class ProductDocument {
 
     /** Dùng chung id với Postgres để upsert dễ dàng. */

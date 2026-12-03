@@ -29,7 +29,7 @@ import java.time.temporal.ChronoUnit;
 public class ProductIndexService {
 
     private static final Logger log = LoggerFactory.getLogger(ProductIndexService.class);
-    private static final IndexCoordinates PRODUCTS = IndexCoordinates.of("products");
+    private static final IndexCoordinates PRODUCTS = IndexCoordinates.of("products-v2");
 
     private final ElasticsearchOperations es;
 
