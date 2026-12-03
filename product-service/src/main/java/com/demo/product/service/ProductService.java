@@ -1,0 +1,47 @@
+package com.demo.product.service;
+
+import com.demo.product.dto.ProductRequest;
+import com.demo.product.entity.Product;
+import com.demo.product.repository.ProductRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Service ghi sản phẩm (WRITE-SIDE của CQRS).
+ * <p>
+ * - Chỉ ghi vào Postgres, KHÔNG ghi vào Elasticsearch ở đây.
+ * - Việc đồng bộ sang ES do Debezium + Kafka + search-indexer lo (luồng CDC).
+ * - Đây chính là câu trả lời cho câu hỏi phỏng vấn "sao không ghi thẳng vào ES?":
+ *   để write nhanh/ổn định, read scale riêng, và có log CDC để replay.
+ */
+@Service
+public class ProductService {
+
+    private final ProductRepository repository;
+
+    public ProductService(ProductRepository repository) {
+        this.repository = repository;
+    }
+
+    /** Tạo mới sản phẩm. */
+    @Transactional
+    public Product create(ProductRequest req) {
+        Product p = new Product();
+        p.setName(req.name());
+        p.setDescription(req.description());
+        p.setPrice(req.price());
+        p.setCategory(req.category());
+        return repository.save(p);
+    }
+
+    /** Cập nhật sản phẩm. */
+    @Transactional
+    public Product update(Long id, ProductRequest req) {
+        Product p = repository.findById(id).orElseThrow();
+        p.setName(req.name());
+        p.setDescription(req.description());
+        p.setPrice(req.price());
+        p.setCategory(req.category());
+        return repository.save(p);
+    }
+}

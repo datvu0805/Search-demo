@@ -1,0 +1,21 @@
+# Cấu hình product-service. Biến môi trường trong docker-compose sẽ ghi đè các giá trị này.
+server:
+  port: 8081
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5433/productdb}
+    username: demo
+    password: demo
+  jpa:
+    hibernate:
+      ddl-auto: update # Demo tự tạo bảng, production nên dùng Flyway
+    show-sql: false
+  elasticsearch:
+    uris: ${SPRING_ELASTICSEARCH_URIS:http://localhost:9200}
+
+# Địa chỉ inventory-service để gọi gRPC lấy tồn kho
+inventory:
+  grpc:
+    host: ${INVENTORY_GRPC_HOST:localhost}
+    port: 9090

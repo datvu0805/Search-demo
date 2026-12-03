@@ -1,0 +1,25 @@
+syntax = "proto3";
+// Định nghĩa API gRPC của inventory-service.
+// - product-service và search-indexer gọi sang đây để lấy tồn kho,
+//   thay vì gọi REST để giảm overhead và có contract chặt bằng protobuf.
+package inventory;
+
+option java_package = "com.demo.inventory.grpc";
+option java_outer_classname = "InventoryProto";
+
+// Service kho hàng: cho phép hỏi tồn kho 1 hoặc nhiều sản phẩm.
+service InventoryService {
+  // Lấy tồn kho của 1 sản phẩm.
+  rpc GetStock (GetStockRequest) returns (StockResponse);
+}
+
+// Request: cần tồn kho của sản phẩm nào.
+message GetStockRequest {
+  int64 product_id = 1; // khớp với Product.id bên product-service
+}
+
+// Response: số lượng hiện có.
+message StockResponse {
+  int64 product_id = 1;
+  int32 quantity = 2;
+}

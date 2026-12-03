@@ -1,0 +1,17 @@
+{
+  "name": "product-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "productdb",
+    "database.port": "5432",
+    "database.user": "demo",
+    "database.password": "demo",
+    "database.dbname": "productdb",
+    "topic.prefix": "dbserver1",
+    "table.include.list": "public.products",
+    "plugin.name": "pgoutput",
+    "slot.name": "product_slot",
+    "decimal.handling.mode": "double",
+    "publication.autocreate.mode": "all_tables"
+  }
+}

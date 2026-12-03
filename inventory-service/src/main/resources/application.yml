@@ -1,0 +1,18 @@
+# inventory-service: REST 8082 + gRPC 9090, dùng DB inventorydb riêng.
+server:
+  port: 8082
+
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5434/inventorydb}
+    username: demo
+    password: demo
+  jpa:
+    hibernate:
+      ddl-auto: update # demo tự tạo bảng
+    show-sql: false
+
+# Cổng gRPC cho service khác gọi sang lấy tồn kho
+grpc:
+  server:
+    port: 9090

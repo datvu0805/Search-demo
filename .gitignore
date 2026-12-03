@@ -1,0 +1,24 @@
+# Build outputs
+target/
+dist/
+build/
+*.log
+*.class
+
+# Deps (cài lại bằng npm/maven)
+node_modules/
+
+# IDE / OS
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# SDD workspaces (nếu có)
+/.superpowers/
+
+# Env / secrets (không commit)
+.env
+.env.*
+!.env.example

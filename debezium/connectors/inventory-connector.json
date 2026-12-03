@@ -1,0 +1,17 @@
+{
+  "name": "inventory-connector",
+  "config": {
+    "connector.class": "io.debezium.connector.postgresql.PostgresConnector",
+    "database.hostname": "inventorydb",
+    "database.port": "5432",
+    "database.user": "demo",
+    "database.password": "demo",
+    "database.dbname": "inventorydb",
+    "topic.prefix": "dbserver2",
+    "table.include.list": "public.inventory",
+    "plugin.name": "pgoutput",
+    "slot.name": "inventory_slot",
+    "decimal.handling.mode": "double",
+    "publication.autocreate.mode": "all_tables"
+  }
+}

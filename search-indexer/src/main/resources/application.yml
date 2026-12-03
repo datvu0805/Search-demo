@@ -1,0 +1,23 @@
+# search-indexer: chỉ cần Kafka + ES + địa chỉ gRPC inventory.
+spring:
+  elasticsearch:
+    uris: ${SPRING_ELASTICSEARCH_URIS:http://localhost:9200}
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:29092}
+    consumer:
+      group-id: search-indexer
+      auto-offset-reset: earliest # demo đọc từ đầu để dễ thấy dữ liệu
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+inventory:
+  grpc:
+    host: ${INVENTORY_GRPC_HOST:localhost}
+    port: 9090
+
+# Kênh gRPC client sang inventory-service (dùng enrich tồn kho trong CdcConsumer).
+grpc:
+  client:
+    inventory-service:
+      address: static://${INVENTORY_GRPC_HOST:localhost}:9090
+      negotiation-type: plaintext

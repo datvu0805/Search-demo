@@ -1,0 +1,169 @@
+# Docker Compose chạy FULL demo bằng 1 lệnh: docker compose up --build
+# Các khối:
+#  - productdb / inventorydb : 2 Postgres riêng (mỗi service 1 DB -> đúng chuẩn microservice)
+#  - kafka                   : KRaft single-broker, không cần Zookeeper cho nhẹ
+#  - debezium                : Kafka Connect + Debezium, đọc WAL của Postgres rồi bắn lên Kafka
+#  - elasticsearch           : read-model cho search
+#  - product-service / inventory-service / search-indexer / web : app của mình
+
+services:
+  # ===== WRITE DB cho product-service =====
+  productdb:
+    image: debezium/postgres:16
+    container_name: productdb
+    environment:
+      POSTGRES_DB: productdb
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+    ports:
+      - "5433:5432"
+    command: ["postgres", "-c", "wal_level=logical"] # BẮT BUỘC cho CDC: cho phép Debezium đọc WAL
+    volumes:
+      - productdb-data:/var/lib/postgresql/data
+
+  # ===== WRITE DB cho inventory-service =====
+  inventorydb:
+    image: debezium/postgres:16
+    container_name: inventorydb
+    environment:
+      POSTGRES_DB: inventorydb
+      POSTGRES_USER: demo
+      POSTGRES_PASSWORD: demo
+    ports:
+      - "5434:5432"
+    command: ["postgres", "-c", "wal_level=logical"]
+    volumes:
+      - inventorydb-data:/var/lib/postgresql/data
+
+  # ===== Kafka KRaft (không Zookeeper) =====
+  kafka:
+    image: apache/kafka:3.7.0
+    container_name: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,PLAINTEXT_HOST://:29092
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,PLAINTEXT_HOST://localhost:29092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,PLAINTEXT_HOST:PLAINTEXT
+      CLUSTER_ID: demo-search-cqrs-01
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    ports:
+      - "29092:29092"
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+
+  # ===== Debezium Connect: cầu nối Postgres WAL -> Kafka =====
+  debezium:
+    image: debezium/connect:2.5
+    container_name: debezium
+    depends_on:
+      - kafka
+      - productdb
+      - inventorydb
+    ports:
+      - "8083:8083"
+    environment:
+      BOOTSTRAP_SERVERS: kafka:9092
+      GROUP_ID: debezium
+      CONFIG_STORAGE_TOPIC: connect-configs
+      OFFSET_STORAGE_TOPIC: connect-offsets
+      STATUS_STORAGE_TOPIC: connect-status
+    volumes:
+      # File đăng ký connector lúc khởi động (xem thư mục debezium/)
+      - ./debezium/register-connectors.sh:/kafka/register-connectors.sh:ro
+
+  # ===== Tự động đăng ký connector: chạy 1 lần sau khi Connect lên, rồi thoát =====
+  debezium-init:
+    image: alpine:3.19
+    container_name: debezium-init
+    depends_on:
+      - debezium
+      - product-service # doi service len de bang Postgres (Hibernate) ton tai truoc khi dang ky CDC
+      - inventory-service
+    environment:
+      CONNECT_URL: http://debezium:8083
+    volumes:
+      - ./debezium/connectors:/connectors:ro
+      - ./debezium/register-init.sh:/register-init.sh:ro
+    command: ["sh", "-c", "apk add --no-cache curl > /dev/null && sh /register-init.sh"]
+    restart: "no"
+
+  # ===== Elasticsearch single-node (read model) =====
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    container_name: elasticsearch
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false # Tắt bảo mật cho demo nhẹ, KHÔNG dùng ở production
+      - "ES_JAVA_OPTS=-Xms512m -Xmx512m" # Giới hạn RAM cho laptop
+    ports:
+      - "9200:9200"
+    volumes:
+      - es-data:/usr/share/elasticsearch/data
+
+  # ===== 3 service Java: build bằng image Maven rồi chạy bằng JRE =====
+  product-service:
+    build:
+      context: .
+      dockerfile: ./product-service/Dockerfile
+    container_name: product-service
+    depends_on:
+      - productdb
+      - kafka
+      - elasticsearch
+    ports:
+      - "8081:8081"
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://productdb:5432/productdb
+      SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
+      INVENTORY_GRPC_HOST: inventory-service
+      KAFKA_BOOTSTRAP: kafka:9092
+
+  inventory-service:
+    build:
+      context: .
+      dockerfile: ./inventory-service/Dockerfile
+    container_name: inventory-service
+    depends_on:
+      - inventorydb
+    ports:
+      - "8082:8082"
+      - "9090:9090" # cổng gRPC
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://inventorydb:5432/inventorydb
+
+  search-indexer:
+    build:
+      context: .
+      dockerfile: ./search-indexer/Dockerfile
+    container_name: search-indexer
+    depends_on:
+      - kafka
+      - elasticsearch
+    environment:
+      SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
+      INVENTORY_GRPC_HOST: inventory-service
+      KAFKA_BOOTSTRAP: kafka:9092
+
+  # ===== Web React demo =====
+  web:
+    build:
+      context: .
+      dockerfile: ./web/Dockerfile
+    container_name: search-web
+    depends_on:
+      - product-service
+      - inventory-service
+    ports:
+      - "5173:80"
+
+volumes:
+  productdb-data:
+  inventorydb-data:
+  kafka-data:
+  es-data:
