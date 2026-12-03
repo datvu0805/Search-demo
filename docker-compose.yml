@@ -186,9 +186,10 @@ services:
       INVENTORY_GRPC_HOST: inventory-service
       INVENTORY_HTTP_URL: http://inventory-service:8082
       KAFKA_BOOTSTRAP: kafka:9092
-      # Synonym index-time kiểu e-commerce: các rule cách nhau '|', mỗi rule 'a, b, c'.
-      # Đổi giá trị này = xóa volume es-data rồi up lại (reindex từ đầu).
-      SEARCH_SYNONYMS_LINES: "dtdd, dien thoai, smartphone|dt, dien thoai|may tinh, laptop, pc|tai nghe, headphone, earphone"
+      # Synonym search-time kiểu e-commerce: các rule cách nhau '|', mỗi rule 'a, b, c'.
+      # Đổi rule KHÔNG cần xóa index (search-time); indexer đọc lại lúc restart + tạo index.
+      # Muốn dùng file mặc định trong repo thì xóa biến này (code fallback es/synonyms-default.txt).
+      SEARCH_SYNONYMS_LINES: "laptop, may tinh xach tay, notebook|dien thoai, dtdd, smartphone, mobile|tai nghe, headphone, earphone|giay, sneaker, giay the thao|ao thun, t-shirt, tee|tivi, tv, television|tu lanh, refrigerator|may giat, washing machine"
 
   # ===== Catalog-service: master data danh mục + thương hiệu =====
   catalog-service:

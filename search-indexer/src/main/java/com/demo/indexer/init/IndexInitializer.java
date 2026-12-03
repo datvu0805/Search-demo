@@ -140,12 +140,18 @@ public class IndexInitializer implements ApplicationRunner {
                 return;
             }
             var actions = new org.springframework.data.elasticsearch.core.index.AliasActions();
-            // Gỡ khỏi v1 vô điều kiện (getAliasesForIndex có thể rỗng tùy version) rồi gán sang v2.
-            actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Remove(
-                    org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
-                            .withIndices(INDEX_V1)
-                            .withAliases(READ_ALIAS)
-                            .build()));
+            // Chỉ gỡ v1 khi v1 tồn tại — remove index không tồn tại làm cả batch alias fail.
+            try {
+                if (es.indexOps(IndexCoordinates.of(INDEX_V1)).exists()) {
+                    actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Remove(
+                            org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
+                                    .withIndices(INDEX_V1)
+                                    .withAliases(READ_ALIAS)
+                                    .build()));
+                }
+            } catch (Exception e) {
+                log.debug("[es] bo qua kiem tra alias v1: {}", e.getMessage());
+            }
             actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Add(
                     org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
                             .withIndices(INDEX_V2)
