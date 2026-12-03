@@ -10,6 +10,16 @@
       "vi_standard_fold": {
         "tokenizer": "standard",
         "filter": ["lowercase", "asciifolding"]
+      },
+      "vi_search": {
+        "tokenizer": "vi_tokenizer",
+        "filter": ["lowercase", "asciifolding", "vi_synonym"]
+      }
+    },
+    "filter": {
+      "vi_synonym": {
+        "type": "synonym_graph",
+        "synonyms": []
       }
     }
   }
