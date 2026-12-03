@@ -78,16 +78,40 @@ public class ProductSearchService {
             nb.withQuery(qb -> qb.matchAll(ma -> ma));
         } else {
             String keyword = q.strip();
-            // Khớp từ gộp CocCoc (boost cao) + gộp searchText + bản bỏ dấu +
-            // từng từ đơn (recall: gõ "dien" vẫn ra "Điện thoại") + mô tả.
-            // Fuzziness AUTO: sai 1-2 ký tự vẫn ra. Operator AND: đủ từ mới match.
-            nb.withQuery(qb -> qb.multiMatch(m -> m
-                    .fields("name^3", "searchText", "nameNoaccent^2",
-                            "name.standard", "description", "description.standard")
-                    .query(keyword)
-                    .fuzziness("AUTO")
-                    .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.And)
-                    .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
+            // Bool should + minimum_should_match=1 (thay cho must AND cũ):
+            // - Giữ nguyên clause precision cũ (best_fields AND + fuzz) để không mất
+            //   hành vi typo/không dấu; AND + synonym_graph triệt tiêu nhau nên
+            //   synonym đi đường clause recall riêng (operator OR, không fuzz).
+            // - should phrase/pid/brand chỉ cộng điểm, không lọc (filter giữ nguyên).
+            String pidTerm = pidLike(keyword);
+            nb.withQuery(qb -> qb.bool(b -> {
+                // 1. Precision: hành vi cũ (khớp từ gộp + bỏ dấu + từng từ + mô tả,
+                //    fuzz AUTO, đủ từ mới match).
+                b.should(sb -> sb.multiMatch(m -> m
+                        .fields("name^3", "searchText", "nameNoaccent^2",
+                                "name.standard", "description", "description.standard")
+                        .query(keyword)
+                        .fuzziness("AUTO")
+                        .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.And)
+                        .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
+                // 2. Recall synonym (search_analyzer vi_search, operator OR).
+                b.should(sb -> sb.multiMatch(m -> m
+                        .fields("name^3", "searchText", "description")
+                        .query(keyword)
+                        .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.Or)
+                        .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
+                // 3. Khớp nguyên cụm tên/mô tả gộp.
+                b.should(sb -> sb.matchPhrase(mp -> mp.field("name").query(keyword).boost(6.0f)));
+                b.should(sb -> sb.matchPhrase(mp -> mp.field("searchText").query(keyword).boost(3.0f)));
+                // 4. Mã sản phẩm exact (q dạng "5" / "SP-5").
+                if (pidTerm != null) {
+                    String pid = pidTerm;
+                    b.should(sb -> sb.term(t -> t.field("pid").value(FieldValue.of(pid)).boost(10.0f)));
+                }
+                // 5. Thương hiệu cùng tên được cộng điểm.
+                b.should(sb -> sb.match(m -> m.field("brand_text").query(keyword).boost(2.0f)));
+                return b.minimumShouldMatch("1");
+            }));
         }
 
         // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.
@@ -145,6 +169,21 @@ public class ProductSearchService {
         }
         List<ProductDoc> content = hits.stream().map(h -> h.getContent()).toList();
         return new SearchPage(content, hits.getTotalHits(), safePage, safeSize);
+    }
+
+    /**
+     * Query dạng mã sản phẩm ("5", "SP-5", "sp-12") -> pid chuẩn để term exact.
+     * Không phải dạng mã -> null (bỏ clause pid).
+     */
+    static String pidLike(String keyword) {
+        if (keyword == null) {
+            return null;
+        }
+        String k = keyword.strip().toUpperCase();
+        if (k.startsWith("SP-")) {
+            k = k.substring(3);
+        }
+        return k.matches("\\d+") ? k : null;
     }
 
     /**

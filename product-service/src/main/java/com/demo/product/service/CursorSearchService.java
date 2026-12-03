@@ -131,16 +131,48 @@ public class CursorSearchService {
             return qb.bool(bool.build());
         }
         String keyword = q.strip();
+        // Cùng shape với ProductSearchService: bool should + minimum_should_match=1
+        // (precision AND+fuzz giữ nguyên, synonym recall riêng vì AND + synonym_graph
+        // triệt tiêu nhau), cộng điểm phrase/pid/brand.
         var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
-                .must(m -> m.multiMatch(mm -> mm
+                .should(s -> s.multiMatch(mm -> mm
                         .fields("name^3", "searchText", "nameNoaccent^2",
                                 "name.standard", "description", "description.standard")
                         .query(keyword)
                         .fuzziness("AUTO")
                         .operator(Operator.And)
-                        .type(TextQueryType.BestFields)));
+                        .type(TextQueryType.BestFields)))
+                .should(s -> s.multiMatch(mm -> mm
+                        .fields("name^3", "searchText", "description")
+                        .query(keyword)
+                        .operator(Operator.Or)
+                        .type(TextQueryType.BestFields)))
+                .should(s -> s.matchPhrase(mp -> mp.field("name").query(keyword).boost(6.0f)))
+                .should(s -> s.matchPhrase(mp -> mp.field("searchText").query(keyword).boost(3.0f)))
+                .should(s -> s.match(m -> m.field("brand_text").query(keyword).boost(2.0f)))
+                .minimumShouldMatch("1");
+        String pidTerm = pidLike(keyword);
+        if (pidTerm != null) {
+            String pid = pidTerm;
+            bool.should(s -> s.term(t -> t.field("pid").value(FieldValue.of(pid)).boost(10.0f)));
+        }
         addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
         return qb.bool(bool.build());
+    }
+
+    /**
+     * Query dạng mã sản phẩm ("5", "SP-5", "sp-12") -> pid chuẩn để term exact.
+     * Không phải dạng mã -> null (bỏ clause pid).
+     */
+    static String pidLike(String keyword) {
+        if (keyword == null) {
+            return null;
+        }
+        String k = keyword.strip().toUpperCase();
+        if (k.startsWith("SP-")) {
+            k = k.substring(3);
+        }
+        return k.matches("\\d+") ? k : null;
     }
 
     private static void addFilters(
