@@ -3,12 +3,26 @@
     "name": {
       "type": "text",
       "analyzer": "vi_fold",
-      "search_analyzer": "vi_fold"
+      "search_analyzer": "vi_fold",
+      "fields": {
+        "standard": {
+          "type": "text",
+          "analyzer": "vi_standard_fold",
+          "search_analyzer": "vi_standard_fold"
+        }
+      }
     },
     "description": {
       "type": "text",
       "analyzer": "vi_fold",
-      "search_analyzer": "vi_fold"
+      "search_analyzer": "vi_fold",
+      "fields": {
+        "standard": {
+          "type": "text",
+          "analyzer": "vi_standard_fold",
+          "search_analyzer": "vi_standard_fold"
+        }
+      }
     },
     "price": { "type": "double" },
     "category": { "type": "keyword" },

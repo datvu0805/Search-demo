@@ -4,6 +4,8 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.elasticsearch.annotations.Document;
 import org.springframework.data.elasticsearch.annotations.Field;
 import org.springframework.data.elasticsearch.annotations.FieldType;
+import org.springframework.data.elasticsearch.annotations.InnerField;
+import org.springframework.data.elasticsearch.annotations.MultiField;
 
 import java.time.Instant;
 
@@ -21,12 +23,19 @@ public class ProductDocument {
     @Id
     private String id;
 
-    /** Tên: search full-text tiếng Việt (CocCoc tokenizer) + sort chính xác. */
-    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
+    /**
+     * Tên: search full-text tiếng Việt (CocCoc tokenizer, khớp từ gộp) +
+     * sub-field `standard` tách từ thường (khớp từng từ đơn, gõ không dấu vẫn ra).
+     */
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+            otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
+                    analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String name;
 
-    /** Mô tả: search full-text tiếng Việt. */
-    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
+    /** Mô tả: tương tự name (gộp + từng từ). */
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+            otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
+                    analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String description;
 
     /** Giá: filter khoảng giá + sort. */

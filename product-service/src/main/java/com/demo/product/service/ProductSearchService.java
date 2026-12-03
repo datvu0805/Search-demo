@@ -46,7 +46,9 @@ public class ProductSearchService {
             nb.withQuery(qb -> qb.matchAll(ma -> ma));
         } else {
             String keyword = q.strip();
-            nb.withQuery(qb -> qb.multiMatch(m -> m.fields("name^2", "description").query(keyword)));
+            // Khớp từ gộp CocCoc (boost cao) + khớp từng từ đơn (recall: gõ "dien" vẫn ra "Điện thoại").
+            nb.withQuery(qb -> qb.multiMatch(m -> m.fields("name^2", "name.standard", "description", "description.standard")
+                    .query(keyword)));
         }
 
         // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.

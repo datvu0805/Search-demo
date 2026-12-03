@@ -6,6 +6,10 @@
       "vi_fold": {
         "tokenizer": "vi_tokenizer",
         "filter": ["lowercase", "asciifolding"]
+      },
+      "vi_standard_fold": {
+        "tokenizer": "standard",
+        "filter": ["lowercase", "asciifolding"]
       }
     }
   }
