@@ -53,6 +53,7 @@ public class ProductSearchService {
     public SearchPage search(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
                              Boolean inStock, String warehouseId,
+                             String attrs,
                              String sort, int page, int size,
                              String searchAfter) {
         int safePage = Math.max(page, 0);
@@ -116,6 +117,15 @@ public class ProductSearchService {
 
         // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.
         BoolQuery.Builder filters = new BoolQuery.Builder();
+        java.util.Map<String, String> attrMap;
+        try {
+            attrMap = com.demo.product.dto.Facets.parseAttrs(attrs);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        if (!attrMap.isEmpty()) {
+            com.demo.product.dto.Facets.addAttrsFilters(filters, attrMap);
+        }
         if (category != null && !category.isBlank()) {
             String c = category.strip();
             filters.filter(fb -> fb.term(t -> t.field("category").value(FieldValue.of(c))));
@@ -154,6 +164,7 @@ public class ProductSearchService {
         if (!combined.filter().isEmpty()) {
             nb.withFilter(qb -> qb.bool(combined));
         }
+        addFacetAggs(nb);
 
         NativeQuery query = nb.build();
         if (hasCursor) {
@@ -165,10 +176,44 @@ public class ProductSearchService {
             hits = es.search(query, ProductDoc.class);
         } catch (NoSuchIndexException e) {
             // Index chưa có vì CDC chưa đẩy doc nào sang (vừa deploy / connector chưa chạy).
-            return new SearchPage(List.of(), 0, safePage, safeSize);
+            return new SearchPage(List.of(), 0, safePage, safeSize, com.demo.product.dto.Facets.empty());
         }
         List<ProductDoc> content = hits.stream().map(h -> h.getContent()).toList();
-        return new SearchPage(content, hits.getTotalHits(), safePage, safeSize);
+        return new SearchPage(content, hits.getTotalHits(), safePage, safeSize,
+                com.demo.product.dto.Facets.parse(unwrapAggs(hits)));
+    }
+
+    /** Terms facet brand/category + nested attributes (size/color) cho UI lọc. */
+    private static void addFacetAggs(NativeQueryBuilder nb) {
+        nb.withAggregation("brand", co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a -> a.terms(t -> t.field("brand").size(20))));
+        nb.withAggregation("category", co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a -> a.terms(t -> t.field("category").size(20))));
+        var valuesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a3 -> a3.terms(t -> t.field("attributes.value").size(20)));
+        var namesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a2 -> a2.terms(t -> t.field("attributes.name").size(20))
+                        .aggregations(java.util.Map.of("values", valuesAgg)));
+        var attrsAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a -> a.nested(n -> n.path("attributes"))
+                        .aggregations(java.util.Map.of("names", namesAgg)));
+        nb.withAggregation("attributes", attrsAgg);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, co.elastic.clients.elasticsearch._types.aggregations.Aggregate> unwrapAggs(
+            SearchHits<ProductDoc> hits) {
+        try {
+            if (hits.getAggregations() instanceof org.springframework.data.elasticsearch.client.elc.ElasticsearchAggregations ea) {
+                java.util.Map<String, co.elastic.clients.elasticsearch._types.aggregations.Aggregate> out =
+                        new java.util.LinkedHashMap<>();
+                ea.aggregationsAsMap().forEach((k, v) -> out.put(k, v.aggregation().getAggregate()));
+                return out;
+            }
+        } catch (Exception e) {
+            // Không đọc được agg -> facet rỗng, không chặn search.
+        }
+        return java.util.Map.of();
     }
 
     /**

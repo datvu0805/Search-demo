@@ -56,9 +56,17 @@ public class CursorSearchService {
     public CursorPage search(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
                              Boolean inStock, String warehouseId,
+                             String attrs,
                              String sort, int size, String cursor) {
         int safeSize = Math.min(Math.max(size, 1), MAX_SIZE);
-        String queryHash = queryHash(q, category, brand, minPrice, maxPrice, inStock, warehouseId, sort);
+        java.util.Map<String, String> attrMap;
+        try {
+            attrMap = com.demo.product.dto.Facets.parseAttrs(attrs);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        final java.util.Map<String, String> attrFinal = attrMap;
+        String queryHash = queryHash(q, category, brand, minPrice, maxPrice, inStock, warehouseId, attrs, sort);
 
         String pitId;
         List<FieldValue> after = null;
@@ -78,19 +86,22 @@ public class CursorSearchService {
         final List<FieldValue> searchAfter = after;
 
         List<Hit<Map>> hits;
+        com.demo.product.dto.Facets facets;
         try {
             var resp = client.search(s -> {
                 var b = s.pit(p -> p.id(pit).keepAlive(k -> k.time(KEEP_ALIVE)))
                         .query(qb -> buildQuery(qb, q, category, brand,
-                                minPrice, maxPrice, inStock, warehouseId))
+                                minPrice, maxPrice, inStock, warehouseId, attrFinal))
                         .size(safeSize + 1);
                 applySort(b, sort, q);
+                addFacetAggs(b);
                 if (searchAfter != null) {
                     b.searchAfter(searchAfter);
                 }
                 return b;
             }, Map.class);
             hits = resp.hits().hits();
+            facets = com.demo.product.dto.Facets.parse(resp.aggregations());
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
@@ -112,7 +123,7 @@ public class CursorSearchService {
         } else {
             closeQuietly(pit);
         }
-        return new CursorPage(items, nextCursor, hasMore);
+        return new CursorPage(items, nextCursor, hasMore, facets);
     }
 
     // ===== Query DSL (cùng shape với ProductSearchService) =====
@@ -123,11 +134,13 @@ public class CursorSearchService {
                     co.elastic.clients.elasticsearch._types.query_dsl.Query.Builder qb,
                     String q, String category, String brand,
                     BigDecimal minPrice, BigDecimal maxPrice,
-                    Boolean inStock, String warehouseId) {
+                    Boolean inStock, String warehouseId,
+                    java.util.Map<String, String> attrMap) {
         if (q == null || q.isBlank()) {
             var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
                     .filter(f -> f.matchAll(m -> m));
             addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
+            com.demo.product.dto.Facets.addAttrsFilters(bool, attrMap);
             return qb.bool(bool.build());
         }
         String keyword = q.strip();
@@ -157,7 +170,22 @@ public class CursorSearchService {
             bool.should(s -> s.term(t -> t.field("pid").value(FieldValue.of(pid)).boost(10.0f)));
         }
         addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
+        com.demo.product.dto.Facets.addAttrsFilters(bool, attrMap);
         return qb.bool(bool.build());
+    }
+
+    /** Terms facet brand/category + nested attributes, cùng shape ProductSearchService. */
+    private static void addFacetAggs(
+            co.elastic.clients.elasticsearch.core.SearchRequest.Builder b) {
+        b.aggregations("brand", a -> a.terms(t -> t.field("brand").size(20)));
+        b.aggregations("category", a -> a.terms(t -> t.field("category").size(20)));
+        var valuesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a3 -> a3.terms(t -> t.field("attributes.value").size(20)));
+        var namesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
+                a2 -> a2.terms(t -> t.field("attributes.name").size(20))
+                        .aggregations(java.util.Map.of("values", valuesAgg)));
+        b.aggregations("attributes", a -> a.nested(n -> n.path("attributes"))
+                .aggregations(java.util.Map.of("names", namesAgg)));
     }
 
     /**
@@ -346,12 +374,12 @@ public class CursorSearchService {
 
     private String queryHash(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
-                             Boolean inStock, String warehouseId, String sort) {
+                             Boolean inStock, String warehouseId, String attrs, String sort) {
         String canonical = String.join("|",
                 norm(q), norm(category), norm(brand),
                 minPrice == null ? "" : minPrice.toPlainString(),
                 maxPrice == null ? "" : maxPrice.toPlainString(),
-                String.valueOf(inStock), norm(warehouseId), norm(sort));
+                String.valueOf(inStock), norm(warehouseId), norm(attrs), norm(sort));
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(canonical.getBytes(StandardCharsets.UTF_8));

@@ -96,11 +96,12 @@ public class ProductController {
             @RequestParam(value = "maxPrice", required = false) BigDecimal maxPrice,
             @RequestParam(value = "inStock", required = false) Boolean inStock,
             @RequestParam(value = "warehouseId", required = false) String warehouseId,
+            @RequestParam(value = "attrs", required = false) String attrs,
             @RequestParam(value = "sort", defaultValue = "score") String sort,
             @RequestParam(value = "page", defaultValue = "0") int page,
             @RequestParam(value = "size", defaultValue = "10") int size,
             @RequestParam(value = "searchAfter", required = false) String searchAfter) {
-        return searchService.search(q, category, brand, minPrice, maxPrice, inStock, warehouseId, sort, page, size, searchAfter);
+        return searchService.search(q, category, brand, minPrice, maxPrice, inStock, warehouseId, attrs, sort, page, size, searchAfter);
     }
 
     /** Gợi ý tên sản phẩm khi đang gõ (dùng cho autocomplete ở UI). */
@@ -127,10 +128,11 @@ public class ProductController {
             @RequestParam(value = "maxPrice", required = false) BigDecimal maxPrice,
             @RequestParam(value = "inStock", required = false) Boolean inStock,
             @RequestParam(value = "warehouseId", required = false) String warehouseId,
+            @RequestParam(value = "attrs", required = false) String attrs,
             @RequestParam(value = "sort", defaultValue = "score") String sort,
             @RequestParam(value = "size", defaultValue = "20") int size,
             @RequestParam(value = "cursor", required = false) String cursor) {
         return cursorService.search(q, category, brand, minPrice, maxPrice,
-                inStock, warehouseId, sort, size, cursor);
+                inStock, warehouseId, attrs, sort, size, cursor);
     }
 }
