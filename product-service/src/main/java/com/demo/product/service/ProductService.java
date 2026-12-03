@@ -3,8 +3,10 @@ package com.demo.product.service;
 import com.demo.product.dto.ProductRequest;
 import com.demo.product.entity.Product;
 import com.demo.product.repository.ProductRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Service ghi sản phẩm (WRITE-SIDE của CQRS).
@@ -34,10 +36,11 @@ public class ProductService {
         return repository.save(p);
     }
 
-    /** Cập nhật sản phẩm. */
+    /** Cập nhật sản phẩm (404 nếu id không tồn tại). */
     @Transactional
     public Product update(Long id, ProductRequest req) {
-        Product p = repository.findById(id).orElseThrow();
+        Product p = repository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Khong thay san pham " + id));
         p.setName(req.name());
         p.setDescription(req.description());
         p.setPrice(req.price());

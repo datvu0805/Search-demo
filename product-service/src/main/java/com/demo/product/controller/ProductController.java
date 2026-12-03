@@ -9,6 +9,7 @@ import com.demo.product.service.ProductSearchService;
 import com.demo.product.service.ProductService;
 import com.demo.product.service.SyncStatusService;
 import jakarta.validation.Valid;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 
 import java.math.BigDecimal;
@@ -65,7 +66,9 @@ public class ProductController {
     /** Đọc trực tiếp từ DB để đối chiếu với ES (demo eventual consistency). */
     @GetMapping("/{id}")
     public Product byDb(@PathVariable("id") Long id) {
-        return repository.findById(id).orElseThrow();
+        return repository.findById(id)
+                .orElseThrow(() -> new org.springframework.web.server.ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "Khong thay san pham " + id));
     }
 
     /** Search đọc từ Elasticsearch (mọi logic query nằm ở {@link ProductSearchService}). */

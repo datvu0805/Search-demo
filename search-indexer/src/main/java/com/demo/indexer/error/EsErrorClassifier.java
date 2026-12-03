@@ -40,9 +40,18 @@ public final class EsErrorClassifier {
         return e instanceof IOException;
     }
 
-    /** true = doc không tồn tại trên ES (404): case lành tính, bỏ qua, không retry/DLQ. */
+    /**
+     * true = doc không tồn tại trên ES (404): case lành tính, bỏ qua, không retry/DLQ.
+     * <p>
+     * SDE ném {@code ResourceNotFoundException} ("[id]: document missing") khi update/delete
+     * doc chưa có — loại này KHÔNG chứa status 404 của client trong cause chain nên phải
+     * bắt riêng (đã verify qua DLQ header thực tế).
+     */
     public static boolean isNotFound(Throwable e) {
         for (Throwable t = e; t != null; t = t.getCause()) {
+            if (t instanceof org.springframework.data.elasticsearch.ResourceNotFoundException) {
+                return true;
+            }
             if (t instanceof ElasticsearchException ese && ese.status() == 404) {
                 return true;
             }

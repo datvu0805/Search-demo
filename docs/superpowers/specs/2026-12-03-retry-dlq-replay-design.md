@@ -1,6 +1,6 @@
 # Design: Retry + DLQ + Replay + Quan sát lỗi CDC (Cách A — gọn trong app)
 
-Ngày: 2026-12-03 | Trạng thái: chờ duyệt
+Ngày: 2026-12-03 | Trạng thái: đã duyệt + đã thi công và verify end-to-end (poison→DLQ, ES-down→retry→DLQ→replay→doc lên)
 
 ## 1. Intent & Why
 

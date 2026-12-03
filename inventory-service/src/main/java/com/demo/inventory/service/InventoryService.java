@@ -2,8 +2,10 @@ package com.demo.inventory.service;
 
 import com.demo.inventory.entity.Inventory;
 import com.demo.inventory.repository.InventoryRepository;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * Nghiệp vụ tồn kho (WRITE-SIDE).
@@ -32,10 +34,12 @@ public class InventoryService {
         return repository.save(inv);
     }
 
-    /** Xem tồn kho (ném 404 nếu chưa từng nhập kho cho productId này). */
+    /** Xem tồn kho (404 nếu chưa từng nhập kho cho productId này). */
     @Transactional(readOnly = true)
     public Inventory getByProductId(Long productId) {
-        return repository.findById(productId).orElseThrow();
+        return repository.findById(productId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "Chua co ton kho cho san pham " + productId));
     }
 
     /** Tồn hiện tại, chưa từng nhập thì coi như hết hàng (0). */
