@@ -138,11 +138,12 @@ public class SyncStatusService {
                 }
             }
             // So thêm stock (tồn nằm ở inventory-service, không có trong PG product):
-            // chỉ check tối đa 20 id đầu để reconcile không chậm, lỗi mạng thì bỏ qua
-            // (không tính là lệch).
+            // tối đa 20 id + tổng budget 3s cho cả vòng (inventory chậm thì dừng sớm,
+            // không treo endpoint), lỗi mạng thì bỏ qua (không tính là lệch).
+            long deadline = System.currentTimeMillis() + 3000;
             int checked = 0;
             for (var e : byId.entrySet()) {
-                if (checked >= 20) {
+                if (checked >= 20 || System.currentTimeMillis() > deadline) {
                     break;
                 }
                 ProductDoc d = docs.get(e.getKey());

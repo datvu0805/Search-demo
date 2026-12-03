@@ -67,7 +67,10 @@ public class ProductIndexService {
 
         String id = after.path("id").asText();
         Instant eventTime = instantOf(after.path("updatedAt"));
-        long eventVersion = eventTime.toEpochMilli();
+        // Version guard theo thời điểm Debezium bắt event (dùng chung helper với
+        // nhánh inventory): replay/out-of-order không ghi đè bản mới hơn, kể cả
+        // 2 update cùng millisecond (row time trùng nhau thì ts_ms phân định).
+        long eventVersion = tsMsOf(payload, after);
 
         // Giữ stock hiện có: doc cũ còn thì lấy, chưa có thì hỏi inventory-service qua gRPC.
         ProductDocument existing = null;
@@ -186,9 +189,10 @@ public class ProductIndexService {
 
         // Version = thời điểm Debezium bắt event (ts_ms), KHÔNG phải now():
         // now() làm event cũ (replay/out-of-order) ghi đè stock mới.
+        // Cùng-ms (2 update liên tiếp) thì arrival sau thắng; event cũ hơn luôn skip.
         long eventVersion = tsMsOf(payload, after);
-        if (existing.getStockVersion() != null && existing.getStockVersion() >= eventVersion) {
-            log.info("[cdc] bo qua event inventory cu cho id={} (eventTs={} <= stockVersion={})",
+        if (existing.getStockVersion() != null && existing.getStockVersion() > eventVersion) {
+            log.info("[cdc] bo qua event inventory cu cho id={} (eventTs={} < stockVersion={})",
                     productId, eventVersion, existing.getStockVersion());
             return;
         }

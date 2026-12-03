@@ -7,6 +7,8 @@ import com.demo.product.dto.SearchPage;
 import com.demo.product.search.ProductDoc;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.elasticsearch.NoSuchIndexException;
@@ -27,12 +29,14 @@ import java.util.List;
  * <p>
  * - Controller chỉ nhận param/validate, mọi cách dựng query nằm ở đây.
  * - q trống = match-all (để trang admin liệt kê).
- * - q có chữ = multi-match kiểu e-commerce: {@code name^3 + searchText +
- *   nameNoaccent^2 + name.standard + description} với fuzziness AUTO
- *   (gõ sai 1-2 ký tự vẫn ra) và operator AND (đủ từ mới match, đỡ nhiễu).
- * - category/brand/minPrice/maxPrice/inStock là filter (không ảnh hưởng điểm relevance).
+ * - q có chữ = bool should + minimum_should_match=1: clause precision
+ *   (best_fields AND + fuzz, giữ hành vi typo/không dấu cũ) + clause recall
+ *   synonym (OR, search_analyzer vi_search) + should phrase tên/mô tả gộp,
+ *   term pid exact, match brand_text (chỉ cộng điểm, filter giữ nguyên).
+ * - category/brand/minPrice/maxPrice/inStock/attrs là filter (không ảnh hưởng điểm relevance).
  * - sort mặc định khi có q = relevance (điểm ES); sort newest/priceAsc/priceDesc/bestseller
- *   khi user chọn. Mọi sort đều tie-break _id để cursor ổn định.
+ *   khi user chọn. Mọi sort đều tie-break pid (keyword copy của _id,
+ *   vì ES cấm sort trực tiếp _id) để cursor ổn định.
  * - Chặn deep-paging (from &gt; 1000): dùng search_after để đi tiếp.
  */
 @Service
@@ -43,6 +47,7 @@ public class ProductSearchService {
     static final int MAX_SIZE = 50;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Logger log = LoggerFactory.getLogger(ProductSearchService.class);
 
     private final ElasticsearchOperations es;
 
@@ -211,6 +216,7 @@ public class ProductSearchService {
                 return out;
             }
         } catch (Exception e) {
+            log.warn("[search] khong doc duoc aggs (facet rong): {}", e.getMessage());
             // Không đọc được agg -> facet rỗng, không chặn search.
         }
         return java.util.Map.of();

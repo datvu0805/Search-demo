@@ -59,11 +59,14 @@ public class IndexInitializer implements ApplicationRunner {
             Document mapping = Document.parse(read("es/products-mapping.json"));
             boolean created = v2Ops.create(settings, mapping);
             log.info("[es] tao index {} (mapping v2, synonym search-time): {}", INDEX_V2, created);
-            reindexV1toV2();
         } else {
             log.info("[es] index {} da ton tai, giu nguyen mapping", INDEX_V2);
-            // Rerun an toàn: v1 còn doc mà v2 chưa có (restart giữa chừng) thì copy tiếp.
-            reindexV1toV2();
+        }
+        // Rerun an toàn: v1 còn doc mà v2 chưa có (restart giữa chừng) thì copy tiếp.
+        // Switch alias CHỈ khi reindex thành công — reindex fail mà switch là mất catalog.
+        if (!reindexV1toV2()) {
+            throw new IllegalStateException("[es] reindex " + INDEX_V1 + " -> " + INDEX_V2
+                    + " that bai, GIU NGUYEN alias cu (khong switch). Se thu lai o restart sau.");
         }
         switchAliasToV2();
     }
@@ -113,22 +116,53 @@ public class IndexInitializer implements ApplicationRunner {
         }
     }
 
-    /** Copy v1 -> v2, doc đã có thì bỏ qua (giữ bản CDC mới nhất). */
-    private void reindexV1toV2() {
+    /**
+     * Copy v1 -> v2, doc đã có thì bỏ qua (giữ bản CDC mới nhất).
+     * <p>
+     * - Script backfill {@code brand_text} từ {@code brand} cho doc cũ (v1 không
+     *   có field này) — query brand mới tính điểm được ngay sau migration.
+     * - Trả về false khi copy lỗi hoặc v2 thiếu doc so với v1 (caller KHÔNG
+     *   switch alias, ném lỗi để restart thử lại, giữ nguyên đường đọc cũ).
+     */
+    private boolean reindexV1toV2() {
         try {
             var v1Ops = es.indexOps(IndexCoordinates.of(INDEX_V1));
             if (!v1Ops.exists()) {
                 log.info("[es] khong co index {}, bo qua reindex", INDEX_V1);
-                return;
+                return true;
             }
             var resp = client.reindex(r -> r
                     .conflicts(Conflicts.Proceed)
                     .source(s -> s.index(INDEX_V1))
-                    .dest(d -> d.index(INDEX_V2).opType(OpType.Create)));
+                    .dest(d -> d.index(INDEX_V2).opType(OpType.Create))
+                    .script(s -> s.inline(i -> i.source(
+                            "if (ctx._source.brand != null) { ctx._source.brand_text = ctx._source.brand }"))));
             log.info("[es] reindex {} -> {} xong: created={} conflicts={}",
                     INDEX_V1, INDEX_V2, resp.created(), resp.versionConflicts());
+            if (!resp.failures().isEmpty()) {
+                log.error("[es] reindex co {} failures, KHONG switch alias: {}",
+                        resp.failures().size(), resp.failures().stream().limit(3).toList());
+                return false;
+            }
+            long v1Count = countOf(INDEX_V1);
+            long v2Count = countOf(INDEX_V2);
+            if (v1Count >= 0 && v2Count >= 0 && v2Count < v1Count) {
+                log.error("[es] v2 thieu doc (v1={} v2={}), KHONG switch alias", v1Count, v2Count);
+                return false;
+            }
+            return true;
         } catch (Exception e) {
-            log.warn("[es] reindex that bai: {}", e.getMessage());
+            log.error("[es] reindex that bai, KHONG switch alias: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private long countOf(String index) {
+        try {
+            return client.count(c -> c.index(index)).count();
+        } catch (Exception e) {
+            log.warn("[es] khong dem duoc {}: {}", index, e.getMessage());
+            return -1;
         }
     }
 
@@ -159,8 +193,14 @@ public class IndexInitializer implements ApplicationRunner {
                             .build()));
             v2Ops.alias(actions);
             log.info("[es] gan alias {} -> {}", READ_ALIAS, INDEX_V2);
+            // Health-check: alias phải trỏ v2 thật, không thì fail loud (giữ đọc cũ).
+            boolean ok = client.indices().existsAlias(e -> e.name(READ_ALIAS).index(INDEX_V2)).value();
+            if (!ok) {
+                throw new IllegalStateException("[es] alias " + READ_ALIAS + " khong tro " + INDEX_V2 + " sau khi gan");
+            }
         } catch (Exception e) {
             log.warn("[es] khong gan duoc alias {}: {}", READ_ALIAS, e.getMessage());
+            throw new IllegalStateException("[es] alias switch that bai, GIU NGUYEN duong doc cu", e);
         }
     }
 

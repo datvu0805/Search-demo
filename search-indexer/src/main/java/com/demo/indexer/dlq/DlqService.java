@@ -151,7 +151,8 @@ public class DlqService {
             }
             Map<TopicPartition, Long> ends = consumer.endOffsets(partitions);
             var committed = admin.listConsumerGroupOffsets(group)
-                    .partitionsToOffsetAndMetadata().get(15, java.util.concurrent.TimeUnit.SECONDS);
+                    // Budget 2.5s: product-service cho /lag 3s, quá là -1 (unknown) cho đỡ treo.
+                    .partitionsToOffsetAndMetadata().get(2500, java.util.concurrent.TimeUnit.MILLISECONDS);
             long lag = 0;
             for (TopicPartition tp : partitions) {
                 long end = ends.getOrDefault(tp, 0L);
