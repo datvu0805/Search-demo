@@ -21,6 +21,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -123,11 +124,59 @@ public class DlqService {
 
     // ===== helpers =====
 
+    /** Lag consumer group search-indexer trên 2 topic CDC + tồn đọng DLQ. */
+    public record LagReport(Map<String, Long> consumerLag, long dlqPending) {
+    }
+
+    public LagReport lag() {
+        Map<String, Long> out = new LinkedHashMap<>();
+        for (String topic : List.of("dbserver1.public.products", "dbserver2.public.inventory")) {
+            out.put(topic, topicLag("search-indexer", topic));
+        }
+        return new LagReport(out, pendingCount());
+    }
+
+    /**
+     * Lag = endOffset - committed của group (AdminClient read-only, không join
+     * group nên không gây rebalance indexer đang chạy). Lỗi -> -1 (unknown).
+     */
+    private long topicLag(String group, String topic) {
+        Map<String, Object> adminProps = new HashMap<>(kafkaProperties.buildConsumerProperties());
+        adminProps.keySet().removeIf(k -> !k.toString().startsWith("bootstrap."));
+        try (var admin = org.apache.kafka.clients.admin.AdminClient.create(adminProps);
+             Consumer<String, String> consumer = new KafkaConsumer<>(consumerPropsNoGroup())) {
+            List<TopicPartition> partitions = partitionsOf(consumer, topic);
+            if (partitions.isEmpty()) {
+                return 0;
+            }
+            Map<TopicPartition, Long> ends = consumer.endOffsets(partitions);
+            var committed = admin.listConsumerGroupOffsets(group)
+                    .partitionsToOffsetAndMetadata().get(15, java.util.concurrent.TimeUnit.SECONDS);
+            long lag = 0;
+            for (TopicPartition tp : partitions) {
+                long end = ends.getOrDefault(tp, 0L);
+                var meta = committed.get(tp);
+                lag += Math.max(0, end - (meta == null ? 0 : meta.offset()));
+            }
+            return lag;
+        } catch (Exception e) {
+            log.info("[lag] khong doc duoc lag {}: {}", topic, e.getMessage());
+            return -1;
+        }
+    }
+
     private Map<String, Object> consumerProps() {
         Map<String, Object> props = new HashMap<>(kafkaProperties.buildConsumerProperties());
         props.put("group.id", REPLAY_GROUP);
         props.put("enable.auto.commit", "false");
         props.put("auto.offset.reset", "earliest");
+        return props;
+    }
+
+    private Map<String, Object> consumerPropsNoGroup() {
+        Map<String, Object> props = new HashMap<>(kafkaProperties.buildConsumerProperties());
+        props.put("group.id", "lag-probe-" + System.currentTimeMillis());
+        props.put("enable.auto.commit", "false");
         return props;
     }
 

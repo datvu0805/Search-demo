@@ -148,6 +148,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://productdb:5432/productdb
       SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
       INVENTORY_GRPC_HOST: inventory-service
+      INVENTORY_HTTP_URL: http://inventory-service:8082
+      SEARCH_INDEXER_URL: http://search-indexer:8084
       CATALOG_HTTP_URL: http://catalog-service:8085
       KAFKA_BOOTSTRAP: kafka:9092
 

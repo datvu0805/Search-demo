@@ -44,7 +44,51 @@ public class SyncStatusService {
         } catch (NoSuchIndexException e) {
             esCount = 0; // index chưa có = chưa đồng bộ bản ghi nào
         }
-        return new SyncStatus(pg, esCount, pg - esCount);
+        LagInfo lag = fetchLag();
+        return new SyncStatus(pg, esCount, pg - esCount, lag.consumerLag(), lag.dlqPending());
+    }
+
+    /**
+     * Lag thật từ search-indexer /api/dlq/lag (best-effort: lỗi -> rỗng/-1,
+     * không chặn sync-status). Đọc qua HTTP để product-service khỏi thêm
+     * dependency kafka (indexer đã có sẵn AdminClient read-only).
+     */
+    private record LagInfo(Map<String, Long> consumerLag, long dlqPending) {
+    }
+
+    private static final java.net.http.HttpClient HTTP = java.net.http.HttpClient.newHttpClient();
+    private static final com.fasterxml.jackson.databind.ObjectMapper JSON =
+            new com.fasterxml.jackson.databind.ObjectMapper();
+
+    private static LagInfo fetchLag() {
+        String base = System.getenv("SEARCH_INDEXER_URL");
+        if (base == null || base.isBlank()) {
+            base = "http://localhost:8084";
+        }
+        try {
+            var req = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create(base + "/api/dlq/lag"))
+                    .timeout(java.time.Duration.ofSeconds(3))
+                    .GET()
+                    .build();
+            var resp = HTTP.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                return new LagInfo(Map.of(), -1);
+            }
+            var node = JSON.readTree(resp.body());
+            Map<String, Long> lag = new LinkedHashMap<>();
+            var cl = node.path("consumerLag");
+            if (cl.isObject()) {
+                var it = cl.fields();
+                while (it.hasNext()) {
+                    var f = it.next();
+                    lag.put(f.getKey(), f.getValue().asLong(-1));
+                }
+            }
+            return new LagInfo(lag, node.path("dlqPending").asLong(-1));
+        } catch (Exception e) {
+            return new LagInfo(Map.of(), -1);
+        }
     }
 
     /**
@@ -93,6 +137,24 @@ public class SyncStatusService {
                     mismatched.add(e.getKey());
                 }
             }
+            // So thêm stock (tồn nằm ở inventory-service, không có trong PG product):
+            // chỉ check tối đa 20 id đầu để reconcile không chậm, lỗi mạng thì bỏ qua
+            // (không tính là lệch).
+            int checked = 0;
+            for (var e : byId.entrySet()) {
+                if (checked >= 20) {
+                    break;
+                }
+                ProductDoc d = docs.get(e.getKey());
+                if (d == null) {
+                    continue;
+                }
+                Integer qty = fetchStock(e.getKey());
+                if (qty != null && !qty.equals(d.getStock()) && !mismatched.contains(e.getKey())) {
+                    mismatched.add(e.getKey());
+                }
+                checked++;
+            }
         } else {
             mismatched.addAll(byId.keySet());
         }
@@ -110,6 +172,29 @@ public class SyncStatusService {
             return false;
         }
         return Objects.equals(nullToEmpty(p.getBrand()), nullToEmpty(d.getBrand()));
+    }
+
+    /** Tồn hiện tại từ inventory-service (null = không đọc được -> bỏ qua, không tính lệch). */
+    private static Integer fetchStock(String productId) {
+        String base = System.getenv("INVENTORY_HTTP_URL");
+        if (base == null || base.isBlank()) {
+            base = "http://localhost:8082";
+        }
+        try {
+            var req = java.net.http.HttpRequest.newBuilder(
+                    java.net.URI.create(base + "/api/inventory/" + productId))
+                    .timeout(java.time.Duration.ofSeconds(1))
+                    .GET()
+                    .build();
+            var resp = HTTP.send(req, java.net.http.HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                return null;
+            }
+            var node = JSON.readTree(resp.body());
+            return node.has("quantity") ? node.path("quantity").asInt() : null;
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private static String nullToEmpty(String s) {
