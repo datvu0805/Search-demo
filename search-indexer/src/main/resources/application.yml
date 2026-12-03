@@ -1,4 +1,7 @@
-# search-indexer: chỉ cần Kafka + ES + địa chỉ gRPC inventory.
+# search-indexer: nghe Kafka + ghi ES + gRPC enrich + endpoint DLQ (replay/stats).
+server:
+  port: 8084
+
 spring:
   elasticsearch:
     uris: ${SPRING_ELASTICSEARCH_URIS:http://localhost:9200}
@@ -9,6 +12,15 @@ spring:
       auto-offset-reset: earliest # demo đọc từ đầu để dễ thấy dữ liệu
       key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
       value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus,metrics
 
 inventory:
   grpc:

@@ -58,6 +58,17 @@ http://localhost:5173
 | debezium connect | 8083 | — |
 | web | 5173 | — |
 
+## Lỗi, retry, DLQ, replay (demo vận hành)
+
+- Lỗi tạm thời ES (timeout, 429/502/503/504, mất kết nối): tự retry 3 lần backoff 2s → 4s → 8s.
+- Lỗi cứng (JSON hỏng, sai kiểu): vào thẳng DLQ `search.products.dlq`, giữ nguyên event + header
+  (topic gốc, exception, message, stacktrace).
+- Xem số liệu: tab Quản trị → card "DLQ & Replay", hoặc `GET /api/dlq/stats` (indexer 8084),
+  metrics Prometheus ở `/actuator/prometheus`. Tồn > 100 sẽ log WARN.
+- Replay: `POST /api/dlq/replay?max=100` (hoặc nút trên FE) — bắn message DLQ mới về đúng topic gốc,
+  giữ key nên giữ thứ tự. Chỉ replay event lỗi tạm thời; poison-pill (payload hỏng) replay sẽ vào DLQ lại.
+- Thử nhanh: `docker stop elasticsearch` → tạo SP → `docker start elasticsearch` → replay → search thấy.
+
 ## Câu hỏi phỏng vấn thường gặp (học thuộc để demo)
 
 1. **Sao không ghi thẳng vào ES?** — Để write nhanh/ổn định, read scale riêng, có log CDC replay khi ES hỏng.

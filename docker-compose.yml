@@ -145,6 +145,8 @@ services:
     depends_on:
       - kafka
       - elasticsearch
+    ports:
+      - "8084:8084" # endpoint DLQ replay/stats + actuator
     environment:
       SPRING_ELASTICSEARCH_URIS: http://elasticsearch:9200
       INVENTORY_GRPC_HOST: inventory-service

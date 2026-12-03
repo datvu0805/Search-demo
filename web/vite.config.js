@@ -9,7 +9,8 @@ export default defineConfig({
     proxy: {
       '/api/products': 'http://localhost:8081',
       '/api/health': 'http://localhost:8081',
-      '/api/inventory': 'http://localhost:8082'
+      '/api/inventory': 'http://localhost:8082',
+      '/api/dlq': 'http://localhost:8084'
     }
   }
 })

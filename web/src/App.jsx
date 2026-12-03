@@ -136,10 +136,23 @@ function AdminPage({ onSaved }) {
   const [items, setItems] = useState([])
   const [form, setForm] = useState(emptyForm)
   const [stockForm, setStockForm] = useState({ productId: '', quantity: '' })
+  const [dlq, setDlq] = useState(null)
 
   async function reload() {
     const result = await api(`/api/products/search?q=&page=0&size=${PAGE_SIZE}&sort=newest`)
     setItems(result.content || [])
+    await loadDlq().catch(() => {})
+  }
+
+  async function loadDlq() {
+    setDlq(await api('/api/dlq/stats'))
+  }
+
+  async function replayDlq() {
+    if (!confirm('Replay tối đa 100 event DLQ mới về topic gốc?')) return
+    const r = await api('/api/dlq/replay?max=100', { method: 'POST' })
+    alert(r.note)
+    await loadDlq()
   }
 
   useEffect(() => { reload().catch((e) => alert(e.message)) }, [])
@@ -205,6 +218,22 @@ function AdminPage({ onSaved }) {
           </form>
           <p className="muted">Tồn kho nằm ở inventory-service. Đổi số lượng → CDC đẩy sang ES sau vài giây.</p>
         </div>
+      </div>
+      <div className="card">
+        <h3>DLQ &amp; Replay</h3>
+        {dlq ? (
+          <div>
+            <p className="muted">
+              Retry: <b>{dlq.retryAttempts}</b> · Vào DLQ: <b>{dlq.dlqReceived}</b> ·{' '}
+              Tồn đọng: <b style={{ color: dlq.dlqPending > 100 ? '#b91c1c' : 'inherit' }}>{dlq.dlqPending}</b> ·{' '}
+              Đã replay: <b>{dlq.replayed}</b>
+            </p>
+            {dlq.dlqPending > 100 && <div className="notice amber">DLQ tồn đọng vượt ngưỡng 100 — nên replay.</div>}
+            <button className="primary" onClick={replayDlq}>Replay tối đa 100</button>
+          </div>
+        ) : (
+          <p className="muted">Không đọc được DLQ stats (indexer chưa lên hoặc chưa có web starter).</p>
+        )}
       </div>
       <div className="card">
         <h3>Mới nhất</h3>

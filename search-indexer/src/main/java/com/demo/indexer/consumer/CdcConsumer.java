@@ -1,6 +1,7 @@
 package com.demo.indexer.consumer;
 
 import com.demo.indexer.document.ProductDocument;
+import com.demo.indexer.error.EsErrorClassifier;
 import com.demo.inventory.grpc.InventoryProto;
 import com.demo.inventory.grpc.InventoryServiceGrpc;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -31,6 +32,10 @@ import java.time.Instant;
  * - Ghi theo kiểu upsert + so sánh updatedAt để event cũ đến trễ không ghi đè event mới
  *   (Debezium key theo PK nên cùng productId luôn vào cùng partition = đúng thứ tự Kafka,
  *   guard updatedAt là lớp bảo vệ thêm cho lúc replay/snapshot).
+ * <p>
+ * <b>Xử lý lỗi:</b> chỉ case lành tính (doc chưa có / đã xóa) được bỏ qua.
+ * Mọi lỗi thật (ES sập, timeout, JSON hỏng) đều ném ra ngoài để
+ * {@code KafkaErrorConfig} retry có backoff rồi đẩy DLQ — KHÔNG nuốt lỗi ở đây.
  */
 @Component
 public class CdcConsumer {
@@ -51,64 +56,65 @@ public class CdcConsumer {
 
     /** Nghe thay đổi bảng products (topic do Debezium sinh ra). */
     @KafkaListener(topics = "dbserver1.public.products", groupId = "search-indexer")
-    public void onProduct(String message) {
-        try {
-            JsonNode root = mapper.readTree(message);
-            JsonNode payload = root.path("payload");
-            String op = payload.path("op").asText(""); // c=create, u=update, d=delete, r=snapshot
+    public void onProduct(String message) throws Exception {
+        JsonNode root = mapper.readTree(message);
+        JsonNode payload = root.path("payload");
+        String op = payload.path("op").asText(""); // c=create, u=update, d=delete, r=snapshot
 
-            JsonNode after = payload.path("after");
-            if ("d".equals(op)) {
-                // Xóa: lấy id từ "before" vì "after" đã null.
-                String id = payload.path("before").path("id").asText(null);
-                if (id != null) {
-                    try {
-                        es.delete(id, PRODUCTS);
-                    } catch (Exception e) {
-                        log.warn("[cdc] xoa doc {} that bai (co the chua ton tai): {}", id, e.getMessage());
+        JsonNode after = payload.path("after");
+        if ("d".equals(op)) {
+            // Xóa: lấy id từ "before" vì "after" đã null.
+            String id = payload.path("before").path("id").asText(null);
+            if (id != null) {
+                try {
+                    es.delete(id, PRODUCTS);
+                } catch (Exception e) {
+                    if (EsErrorClassifier.isNotFound(e)) {
+                        log.info("[cdc] doc {} da khong ton tai, bo qua delete", id);
+                    } else {
+                        throw e;
                     }
                 }
-                return;
             }
-            if (after.isMissingNode() || after.isNull()) {
-                return; // event tim đập (heartbeat) thì bỏ qua
-            }
-
-            String id = after.path("id").asText();
-            Instant eventTime = instantOf(after.path("updatedAt"));
-
-            // Giữ stock hiện có: doc cũ còn thì lấy, chưa có thì hỏi inventory-service qua gRPC.
-            ProductDocument existing = null;
-            try {
-                existing = es.get(id, ProductDocument.class);
-            } catch (Exception e) {
-                log.debug("[cdc] doc {} chua co tren ES", id);
-            }
-            if (existing != null && existing.getUpdatedAt() != null
-                    && eventTime.isBefore(existing.getUpdatedAt())) {
-                log.info("[cdc] bo qua event product cu cho id={}", id);
-                return;
-            }
-            Integer stock = existing != null ? existing.getStock() : null;
-            if (stock == null) {
-                stock = fetchStock(id);
-            }
-
-            ProductDocument doc = new ProductDocument();
-            doc.setId(id);
-            doc.setName(after.path("name").asText(""));
-            doc.setDescription(after.path("description").asText(""));
-            doc.setPrice(after.path("price").asDouble(0));
-            doc.setCategory(after.path("category").asText(null));
-            doc.setStock(stock);
-            doc.setUpdatedAt(eventTime);
-
-            es.save(doc);
-        } catch (Exception e) {
-            // Nuốt lỗi để consumer không kẹt vòng retry vô hạn làm demo đứng hình;
-            // production thay bằng DLQ + alert (ghi chú trong README).
-            log.error("[cdc] loi xu ly event product, bo qua message: {}", e.getMessage());
+            return;
         }
+        if (after.isMissingNode() || after.isNull()) {
+            return; // event tim đập (heartbeat) thì bỏ qua
+        }
+
+        String id = after.path("id").asText();
+        Instant eventTime = instantOf(after.path("updatedAt"));
+
+        // Giữ stock hiện có: doc cũ còn thì lấy, chưa có thì hỏi inventory-service qua gRPC.
+        ProductDocument existing = null;
+        try {
+            existing = es.get(id, ProductDocument.class);
+        } catch (Exception e) {
+            if (!EsErrorClassifier.isNotFound(e)) {
+                throw e;
+            }
+            log.debug("[cdc] doc {} chua co tren ES", id);
+        }
+        if (existing != null && existing.getUpdatedAt() != null
+                && eventTime.isBefore(existing.getUpdatedAt())) {
+            log.info("[cdc] bo qua event product cu cho id={}", id);
+            return;
+        }
+        Integer stock = existing != null ? existing.getStock() : null;
+        if (stock == null) {
+            stock = fetchStock(id);
+        }
+
+        ProductDocument doc = new ProductDocument();
+        doc.setId(id);
+        doc.setName(after.path("name").asText(""));
+        doc.setDescription(after.path("description").asText(""));
+        doc.setPrice(after.path("price").asDouble(0));
+        doc.setCategory(after.path("category").asText(null));
+        doc.setStock(stock);
+        doc.setUpdatedAt(eventTime);
+
+        es.save(doc);
     }
 
     /**
@@ -118,42 +124,41 @@ public class CdcConsumer {
      *   khi event inventory đến trước event product, và không ghi đè khi product đã bị xóa.
      */
     @KafkaListener(topics = "dbserver2.public.inventory", groupId = "search-indexer")
-    public void onInventory(String message) {
+    public void onInventory(String message) throws Exception {
+        JsonNode root = mapper.readTree(message);
+        JsonNode payload = root.path("payload");
+        String op = payload.path("op").asText("");
+        JsonNode after = payload.path("after");
+
+        String productId;
+        int qty;
+        if ("d".equals(op) || after.isMissingNode() || after.isNull()) {
+            // Xóa dòng tồn kho = coi như hết hàng (giữ doc product để search vẫn thấy).
+            productId = payload.path("before").path("product_id").asText(null);
+            if (productId == null) {
+                return;
+            }
+            qty = 0;
+        } else {
+            productId = after.path("product_id").asText();
+            qty = after.path("quantity").asInt(0);
+        }
+
+        Document doc = Document.create();
+        doc.put("stock", qty);
+        doc.put("updatedAt", Instant.now().toString());
+        UpdateQuery update = UpdateQuery.builder(productId)
+                .withDocument(doc)
+                .withDocAsUpsert(false) // doc chưa có thì thôi, đợi event product tạo
+                .build();
         try {
-            JsonNode root = mapper.readTree(message);
-            JsonNode payload = root.path("payload");
-            String op = payload.path("op").asText("");
-            JsonNode after = payload.path("after");
-
-            String productId;
-            int qty;
-            if ("d".equals(op) || after.isMissingNode() || after.isNull()) {
-                // Xóa dòng tồn kho = coi như hết hàng (giữ doc product để search vẫn thấy).
-                productId = payload.path("before").path("product_id").asText(null);
-                if (productId == null) {
-                    return;
-                }
-                qty = 0;
-            } else {
-                productId = after.path("product_id").asText();
-                qty = after.path("quantity").asInt(0);
-            }
-
-            Document doc = Document.create();
-            doc.put("stock", qty);
-            doc.put("updatedAt", Instant.now().toString());
-            UpdateQuery update = UpdateQuery.builder(productId)
-                    .withDocument(doc)
-                    .withDocAsUpsert(false) // doc chưa có thì thôi, đợi event product tạo
-                    .build();
-            try {
-                es.update(update, PRODUCTS);
-            } catch (Exception e) {
-                log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau): {}",
-                        productId, e.getMessage());
-            }
+            es.update(update, PRODUCTS);
         } catch (Exception e) {
-            log.error("[cdc] loi xu ly event inventory, bo qua message: {}", e.getMessage());
+            if (EsErrorClassifier.isNotFound(e)) {
+                log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau)", productId);
+            } else {
+                throw e;
+            }
         }
     }
 
