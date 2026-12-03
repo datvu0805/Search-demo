@@ -39,6 +39,14 @@ public class Product {
     /** Thương hiệu, dùng filter exact-match (keyword) — học từ search-service e-commerce. */
     private String brand;
 
+    /**
+     * Thuộc tính biến thể dạng JSON map, ví dụ {@code {"size":"M","color":"do"}}.
+     * Nullable: ngành hàng không có biến thể thì null. Debezium bắn nguyên
+     * string sang Kafka, search-indexer parse thành nested {@code attributes}.
+     */
+    @Column(columnDefinition = "TEXT")
+    private String attributes;
+
     /** Thời điểm cập nhật, dùng để xử lý event đến trễ (chỉ nhận event mới hơn). */
     private Instant updatedAt;
 
@@ -61,5 +69,7 @@ public class Product {
     public void setCategory(String category) { this.category = category; }
     public String getBrand() { return brand; }
     public void setBrand(String brand) { this.brand = brand; }
+    public String getAttributes() { return attributes; }
+    public void setAttributes(String attributes) { this.attributes = attributes; }
     public Instant getUpdatedAt() { return updatedAt; }
 }

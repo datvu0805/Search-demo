@@ -4,6 +4,7 @@ import com.demo.product.catalog.CatalogClient;
 import com.demo.product.dto.ProductRequest;
 import com.demo.product.entity.Product;
 import com.demo.product.repository.ProductRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -22,6 +23,7 @@ public class ProductService {
 
     private final ProductRepository repository;
     private final CatalogClient catalog;
+    private final ObjectMapper mapper = new ObjectMapper();
 
     public ProductService(ProductRepository repository, CatalogClient catalog) {
         this.repository = repository;
@@ -39,6 +41,7 @@ public class ProductService {
         p.setPrice(req.price());
         p.setCategory(req.category());
         p.setBrand(req.brand());
+        p.setAttributes(toJson(req.attributes()));
         return repository.save(p);
     }
 
@@ -53,6 +56,20 @@ public class ProductService {
         p.setPrice(req.price());
         p.setCategory(req.category());
         p.setBrand(req.brand());
+        p.setAttributes(toJson(req.attributes()));
         return repository.save(p);
+    }
+
+    /** Map attributes -> JSON string (null/empty -> null để CDC gọn). */
+    private String toJson(java.util.Map<String, String> attributes) {
+        if (attributes == null || attributes.isEmpty()) {
+            return null;
+        }
+        try {
+            return mapper.writeValueAsString(attributes);
+        } catch (Exception e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "attributes phai la map string don gian: " + e.getMessage());
+        }
     }
 }

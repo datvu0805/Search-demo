@@ -43,16 +43,25 @@ public class SeedRunner implements CommandLineRunner {
         String[] descs = {"Hàng chính hãng, bảo hành 12 tháng", "Mẫu mới, bán chạy nhất tháng",
                 "Giá tốt cho sinh viên", "Bản giới hạn, số lượng có hạn", "Nhập khẩu trực tiếp"};
         String[] brands = {"apple", "samsung", "xiaomi", "nike", "adidas", "viet-brand"};
+        String[] sizes = {"S", "M", "L", "XL"};
+        String[] colors = {"do", "den", "trang", "xanh", "vang"};
 
         Random rd = new Random(42); // seed cố định để dữ liệu ổn định giữa các lần demo
         List<Product> batch = new ArrayList<>(COUNT);
         for (int i = 1; i <= COUNT; i++) {
             Product p = new Product();
-            p.setName(prefixes[rd.nextInt(prefixes.length)] + " Demo " + i);
+            String name = prefixes[rd.nextInt(prefixes.length)] + " Demo " + i;
+            p.setName(name);
             p.setDescription(descs[rd.nextInt(descs.length)] + " (mã " + i + ")");
             p.setPrice(BigDecimal.valueOf(50_000 + rd.nextInt(50_000_000)).setScale(0, RoundingMode.HALF_UP));
             p.setCategory(categories[rd.nextInt(categories.length)]);
             p.setBrand(brands[rd.nextInt(brands.length)]);
+            // Ngành thời trang có biến thể size/color để demo facet + lọc attrs.
+            if (name.startsWith("Áo thun") || name.startsWith("Giày sneaker")) {
+                p.setCategory("thoi-trang");
+                p.setAttributes("{\"size\":\"" + sizes[rd.nextInt(sizes.length)]
+                        + "\",\"color\":\"" + colors[rd.nextInt(colors.length)] + "\"}");
+            }
             batch.add(p);
         }
         repository.saveAll(batch);
