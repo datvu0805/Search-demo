@@ -3,11 +3,11 @@ package com.demo.product.service;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.SortOrder;
-import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
-import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 import com.demo.product.dto.CursorPage;
 import com.demo.product.search.ProductDoc;
+import com.demo.product.search.SearchParams;
+import com.demo.product.search.SearchQueryBuilder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -136,116 +136,16 @@ public class CursorSearchService {
                     BigDecimal minPrice, BigDecimal maxPrice,
                     Boolean inStock, String warehouseId,
                     java.util.Map<String, String> attrMap) {
-        if (q == null || q.isBlank()) {
-            var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
-                    .filter(f -> f.matchAll(m -> m));
-            addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
-            com.demo.product.dto.Facets.addAttrsFilters(bool, attrMap);
-            return qb.bool(bool.build());
-        }
-        String keyword = q.strip();
-        // Cùng shape với ProductSearchService: bool should + minimum_should_match=1
-        // (precision AND+fuzz giữ nguyên, synonym recall riêng vì AND + synonym_graph
-        // triệt tiêu nhau), cộng điểm phrase/pid/brand.
-        var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
-                .should(s -> s.multiMatch(mm -> mm
-                        .fields("name^3", "searchText", "nameNoaccent^2",
-                                "name.standard", "description", "description.standard")
-                        .query(keyword)
-                        .fuzziness("AUTO")
-                        .operator(Operator.And)
-                        .type(TextQueryType.BestFields)))
-                .should(s -> s.multiMatch(mm -> mm
-                        .fields("name^3", "searchText", "description")
-                        .query(keyword)
-                        .operator(Operator.Or)
-                        .type(TextQueryType.BestFields)))
-                .should(s -> s.matchPhrase(mp -> mp.field("name").query(keyword).boost(6.0f)))
-                .should(s -> s.matchPhrase(mp -> mp.field("searchText").query(keyword).boost(3.0f)))
-                .should(s -> s.match(m -> m.field("brand_text").query(keyword).boost(2.0f)))
-                .minimumShouldMatch("1");
-        String pidTerm = pidLike(keyword);
-        if (pidTerm != null) {
-            String pid = pidTerm;
-            bool.should(s -> s.term(t -> t.field("pid").value(FieldValue.of(pid)).boost(10.0f)));
-        }
-        addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
-        com.demo.product.dto.Facets.addAttrsFilters(bool, attrMap);
-        return qb.bool(bool.build());
+        SearchParams params = new SearchParams(q, category, brand,
+                minPrice, maxPrice, inStock, warehouseId, attrMap);
+        SearchQueryBuilder.applyQuery(qb, params);
+        return qb;
     }
 
     /** Terms facet brand/category + nested attributes, cùng shape ProductSearchService. */
     private static void addFacetAggs(
             co.elastic.clients.elasticsearch.core.SearchRequest.Builder b) {
-        b.aggregations("brand", a -> a.terms(t -> t.field("brand").size(20)));
-        b.aggregations("category", a -> a.terms(t -> t.field("category").size(20)));
-        var valuesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a3 -> a3.terms(t -> t.field("attributes.value").size(20)));
-        var namesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a2 -> a2.terms(t -> t.field("attributes.name").size(20))
-                        .aggregations(java.util.Map.of("values", valuesAgg)));
-        b.aggregations("attributes", a -> a.nested(n -> n.path("attributes"))
-                .aggregations(java.util.Map.of("names", namesAgg)));
-    }
-
-    /**
-     * Query dạng mã sản phẩm ("5", "SP-5", "sp-12") -> pid chuẩn để term exact.
-     * Không phải dạng mã -> null (bỏ clause pid).
-     */
-    static String pidLike(String keyword) {
-        if (keyword == null) {
-            return null;
-        }
-        String k = keyword.strip().toUpperCase();
-        if (k.startsWith("SP-")) {
-            k = k.substring(3);
-        }
-        return k.matches("\\d+") ? k : null;
-    }
-
-    private static void addFilters(
-            co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder bool,
-            String category, String brand,
-            BigDecimal minPrice, BigDecimal maxPrice,
-            Boolean inStock, String warehouseId) {
-        if (category != null && !category.isBlank()) {
-            String c = category.strip();
-            bool.filter(f -> f.term(t -> t.field("category").value(FieldValue.of(c))));
-        }
-        if (brand != null && !brand.isBlank()) {
-            String b = brand.strip();
-            bool.filter(f -> f.term(t -> t.field("brand").value(FieldValue.of(b))));
-        }
-        if (minPrice != null || maxPrice != null) {
-            bool.filter(f -> f.range(r -> {
-                var rb = r.field("price");
-                if (minPrice != null) {
-                    rb.gte(co.elastic.clients.json.JsonData.of(minPrice.doubleValue()));
-                }
-                if (maxPrice != null) {
-                    rb.lte(co.elastic.clients.json.JsonData.of(maxPrice.doubleValue()));
-                }
-                return rb;
-            }));
-        }
-        if (Boolean.TRUE.equals(inStock)) {
-            if (warehouseId != null && !warehouseId.isBlank()) {
-                String w = warehouseId.strip();
-                bool.filter(f -> f.nested(n -> n.path("stockByWarehouse")
-                        .query(nq -> nq.bool(nb -> nb
-                                .filter(ff -> ff.term(t -> t.field("stockByWarehouse.warehouseId")
-                                        .value(FieldValue.of(w))))
-                                .filter(ff -> ff.term(t -> t.field("stockByWarehouse.inStock")
-                                        .value(FieldValue.of(true))))))));
-            } else {
-                bool.filter(f -> f.range(r -> r.field("stock")
-                        .gt(co.elastic.clients.json.JsonData.of(0))));
-            }
-        } else if (warehouseId != null && !warehouseId.isBlank()) {
-            // Có chọn kho nhưng không lọc còn hàng: vẫn giới hạn trong kho đó thì
-            // ý nghĩa mờ — bỏ qua warehouseId để tránh trả rỗng khó hiểu.
-            log.debug("bo qua warehouseId vi inStock=false");
-        }
+        SearchQueryBuilder.facetAggregations().forEach(b::aggregations);
     }
 
     private static void applySort(

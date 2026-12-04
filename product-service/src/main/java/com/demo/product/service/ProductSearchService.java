@@ -1,10 +1,9 @@
 package com.demo.product.service;
 
-import co.elastic.clients.elasticsearch._types.FieldValue;
-import co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery;
-import co.elastic.clients.json.JsonData;
 import com.demo.product.dto.SearchPage;
 import com.demo.product.search.ProductDoc;
+import com.demo.product.search.SearchParams;
+import com.demo.product.search.SearchQueryBuilder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -80,96 +79,19 @@ public class ProductSearchService {
                         ? PageRequest.of(safePage, safeSize)
                         : PageRequest.of(safePage, safeSize, springSort));
 
-        if (q == null || q.isBlank()) {
-            nb.withQuery(qb -> qb.matchAll(ma -> ma));
-        } else {
-            String keyword = q.strip();
-            // Bool should + minimum_should_match=1 (thay cho must AND cũ):
-            // - Giữ nguyên clause precision cũ (best_fields AND + fuzz) để không mất
-            //   hành vi typo/không dấu; AND + synonym_graph triệt tiêu nhau nên
-            //   synonym đi đường clause recall riêng (operator OR, không fuzz).
-            // - should phrase/pid/brand chỉ cộng điểm, không lọc (filter giữ nguyên).
-            String pidTerm = pidLike(keyword);
-            nb.withQuery(qb -> qb.bool(b -> {
-                // 1. Precision: hành vi cũ (khớp từ gộp + bỏ dấu + từng từ + mô tả,
-                //    fuzz AUTO, đủ từ mới match).
-                b.should(sb -> sb.multiMatch(m -> m
-                        .fields("name^3", "searchText", "nameNoaccent^2",
-                                "name.standard", "description", "description.standard")
-                        .query(keyword)
-                        .fuzziness("AUTO")
-                        .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.And)
-                        .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
-                // 2. Recall synonym (search_analyzer vi_search, operator OR).
-                b.should(sb -> sb.multiMatch(m -> m
-                        .fields("name^3", "searchText", "description")
-                        .query(keyword)
-                        .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.Or)
-                        .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
-                // 3. Khớp nguyên cụm tên/mô tả gộp.
-                b.should(sb -> sb.matchPhrase(mp -> mp.field("name").query(keyword).boost(6.0f)));
-                b.should(sb -> sb.matchPhrase(mp -> mp.field("searchText").query(keyword).boost(3.0f)));
-                // 4. Mã sản phẩm exact (q dạng "5" / "SP-5").
-                if (pidTerm != null) {
-                    String pid = pidTerm;
-                    b.should(sb -> sb.term(t -> t.field("pid").value(FieldValue.of(pid)).boost(10.0f)));
-                }
-                // 5. Thương hiệu cùng tên được cộng điểm.
-                b.should(sb -> sb.match(m -> m.field("brand_text").query(keyword).boost(2.0f)));
-                return b.minimumShouldMatch("1");
-            }));
-        }
-
-        // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.
-        BoolQuery.Builder filters = new BoolQuery.Builder();
         java.util.Map<String, String> attrMap;
         try {
             attrMap = com.demo.product.dto.Facets.parseAttrs(attrs);
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
-        if (!attrMap.isEmpty()) {
-            com.demo.product.dto.Facets.addAttrsFilters(filters, attrMap);
-        }
-        if (category != null && !category.isBlank()) {
-            String c = category.strip();
-            filters.filter(fb -> fb.term(t -> t.field("category").value(FieldValue.of(c))));
-        }
-        if (brand != null && !brand.isBlank()) {
-            String b = brand.strip();
-            filters.filter(fb -> fb.term(t -> t.field("brand").value(FieldValue.of(b))));
-        }
-        if (minPrice != null || maxPrice != null) {
-            filters.filter(fb -> fb.range(r -> {
-                var rb = r.field("price");
-                if (minPrice != null) {
-                    rb.gte(JsonData.of(minPrice.doubleValue()));
-                }
-                if (maxPrice != null) {
-                    rb.lte(JsonData.of(maxPrice.doubleValue()));
-                }
-                return rb;
-            }));
-        }
-        if (Boolean.TRUE.equals(inStock)) {
-            if (warehouseId != null && !warehouseId.isBlank()) {
-                // Lọc đúng 1 kho kiểu e-commerce: entry nested của kho đó còn hàng.
-                String w = warehouseId.strip();
-                filters.filter(fb -> fb.nested(n -> n.path("stockByWarehouse")
-                        .query(qb -> qb.bool(b -> b
-                                .filter(f -> f.term(t -> t.field("stockByWarehouse.warehouseId")
-                                        .value(FieldValue.of(w))))
-                                .filter(f -> f.term(t -> t.field("stockByWarehouse.inStock")
-                                        .value(FieldValue.of(true))))))));
-            } else {
-                filters.filter(fb -> fb.range(r -> r.field("stock").gt(JsonData.of(0))));
-            }
-        }
-        BoolQuery combined = filters.build();
-        if (!combined.filter().isEmpty()) {
-            nb.withFilter(qb -> qb.bool(combined));
-        }
-        addFacetAggs(nb);
+        SearchParams params = new SearchParams(q, category, brand,
+                minPrice, maxPrice, inStock, warehouseId, attrMap);
+        nb.withQuery(qb -> {
+            SearchQueryBuilder.applyQuery(qb, params);
+            return qb;
+        });
+        SearchQueryBuilder.facetAggregations().forEach(nb::withAggregation);
 
         NativeQuery query = nb.build();
         if (hasCursor) {
@@ -188,23 +110,6 @@ public class ProductSearchService {
                 com.demo.product.dto.Facets.parse(unwrapAggs(hits)));
     }
 
-    /** Terms facet brand/category + nested attributes (size/color) cho UI lọc. */
-    private static void addFacetAggs(NativeQueryBuilder nb) {
-        nb.withAggregation("brand", co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a -> a.terms(t -> t.field("brand").size(20))));
-        nb.withAggregation("category", co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a -> a.terms(t -> t.field("category").size(20))));
-        var valuesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a3 -> a3.terms(t -> t.field("attributes.value").size(20)));
-        var namesAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a2 -> a2.terms(t -> t.field("attributes.name").size(20))
-                        .aggregations(java.util.Map.of("values", valuesAgg)));
-        var attrsAgg = co.elastic.clients.elasticsearch._types.aggregations.Aggregation.of(
-                a -> a.nested(n -> n.path("attributes"))
-                        .aggregations(java.util.Map.of("names", namesAgg)));
-        nb.withAggregation("attributes", attrsAgg);
-    }
-
     @SuppressWarnings("unchecked")
     private static java.util.Map<String, co.elastic.clients.elasticsearch._types.aggregations.Aggregate> unwrapAggs(
             SearchHits<ProductDoc> hits) {
@@ -220,21 +125,6 @@ public class ProductSearchService {
             // Không đọc được agg -> facet rỗng, không chặn search.
         }
         return java.util.Map.of();
-    }
-
-    /**
-     * Query dạng mã sản phẩm ("5", "SP-5", "sp-12") -> pid chuẩn để term exact.
-     * Không phải dạng mã -> null (bỏ clause pid).
-     */
-    static String pidLike(String keyword) {
-        if (keyword == null) {
-            return null;
-        }
-        String k = keyword.strip().toUpperCase();
-        if (k.startsWith("SP-")) {
-            k = k.substring(3);
-        }
-        return k.matches("\\d+") ? k : null;
     }
 
     /**
