@@ -63,7 +63,7 @@ class ProductIndexServiceScriptTest {
         verify(client).update(cap.capture(), eq(ProductDocument.class));
         UpdateRequest<ProductDocument, ProductDocument> req = cap.getValue();
         assertThat(req.retryOnConflict()).isEqualTo(3);
-        assertThat(req.index()).isEqualTo("products-v2");
+        assertThat(req.index()).isEqualTo("products-write");
         assertThat(req.id()).isEqualTo("7");
         assertThat(req.script()).isNotNull();
         assertThat(req.script().isInline()).isTrue();
@@ -108,7 +108,7 @@ class ProductIndexServiceScriptTest {
         verify(client).update(cap.capture(), eq(ProductDocument.class));
         UpdateRequest<ProductDocument, ProductDocument> req = cap.getValue();
         assertThat(req.retryOnConflict()).isEqualTo(3);
-        assertThat(req.index()).isEqualTo("products-v2");
+        assertThat(req.index()).isEqualTo("products-write");
         assertThat(req.id()).isEqualTo("7");
         assertThat(req.script()).isNotNull();
         assertThat(req.script().isInline()).isTrue();

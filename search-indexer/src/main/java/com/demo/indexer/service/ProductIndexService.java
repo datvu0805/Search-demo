@@ -30,7 +30,9 @@ import java.time.temporal.ChronoUnit;
 public class ProductIndexService {
 
     private static final Logger log = LoggerFactory.getLogger(ProductIndexService.class);
-    private static final IndexCoordinates PRODUCTS = IndexCoordinates.of("products-v2");
+    /** Ghi qua alias ghi (do IndexInitializer trỏ sang index versioned mục tiêu). */
+    private static final IndexCoordinates PRODUCTS =
+            IndexCoordinates.of(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS);
 
     private final ElasticsearchOperations es;
 
@@ -145,7 +147,7 @@ public class ProductIndexService {
 
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
-                        .index("products-v2")
+                        .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
                         .id(id)
                         .script(EsUpdateScripts.productScript(params))
                         .upsert(upsert)
@@ -156,7 +158,7 @@ public class ProductIndexService {
         } catch (Exception e) {
             if (EsErrorClassifier.isNotFound(e)) {
                 // Hiếm (update kèm upsert không 404 khi index còn) — index doc đầy đủ.
-                es.save(upsert);
+                es.save(upsert, PRODUCTS);
             } else {
                 throw e;
             }
@@ -216,7 +218,7 @@ public class ProductIndexService {
 
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
-                        .index("products-v2")
+                        .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
                         .id(productId)
                         .script(stockScript(params))
                         .upsert(upsert)
@@ -226,7 +228,7 @@ public class ProductIndexService {
             requireClient().update(req, ProductDocument.class);
         } catch (Exception e) {
             if (EsErrorClassifier.isNotFound(e)) {
-                es.save(upsert);
+                es.save(upsert, PRODUCTS);
             } else {
                 throw e;
             }
@@ -237,7 +239,7 @@ public class ProductIndexService {
     private co.elastic.clients.elasticsearch.ElasticsearchClient requireClient() {
         if (client == null) {
             throw new IllegalStateException(
-                    "[cdc] ElasticsearchClient chua duoc inject (thieu setElasticsearchClient)");
+                    "[cdc] ElasticsearchClient chua duoc inject (thieu bean ElasticsearchClient cho constructor 2-arg)");
         }
         return client;
     }
