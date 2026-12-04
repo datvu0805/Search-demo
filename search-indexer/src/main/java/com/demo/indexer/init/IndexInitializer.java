@@ -54,7 +54,7 @@ public class IndexInitializer implements ApplicationRunner {
     }
 
     /** Tên index theo version: {@code products-vN} (chấp nhận cả {@code "v3"}/{@code "3"}). */
-    static String indexNameFor(String version) {
+    public static String indexNameFor(String version) {
         return "products-v" + stripVPrefix(version);
     }
 
@@ -259,8 +259,11 @@ public class IndexInitializer implements ApplicationRunner {
      * Gán cả 2 alias (đọc + ghi) -> index mục tiêu trong CÙNG một actions
      * batch (atomic): gỡ khỏi MỌI index đang giữ alias rồi add cả 2 alias
      * vào target (v1 / vN-1 / index test cũ không bị kẹt 2-alias).
+     * <p>
+     * Public từ Task 3 để {@code MigrationService} tái dùng cho cutover /
+     * rollback (cùng 1 batch + health-check, không viết lại).
      */
-    private void switchAliasesTo(String target) {
+    public void switchAliasesTo(String target) {
         try {
             var targetOps = es.indexOps(IndexCoordinates.of(target));
             if (!targetOps.exists()) {

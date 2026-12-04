@@ -50,6 +50,19 @@ public class ProductIndexService {
     @GrpcClient("inventory-service")
     private InventoryServiceGrpc.InventoryServiceBlockingStub stockClient;
 
+    /**
+     * Migration live-switch (Task 3): khi dual-write bật, mọi write (product /
+     * delete / inventory, cả scripted update lẫn save fallback) được fan-out
+     * thêm 1 bản sang target index. Optional injection để test dựng tay và
+     * profile không-migration vẫn chạy bình thường (null = tắt).
+     */
+    private volatile com.demo.indexer.migration.MigrationService migrationService;
+
+    @Autowired(required = false)
+    public void setMigrationService(com.demo.indexer.migration.MigrationService migrationService) {
+        this.migrationService = migrationService;
+    }
+
     public ProductIndexService(ElasticsearchOperations es) {
         this(es, null);
     }
@@ -94,9 +107,11 @@ public class ProductIndexService {
                                 .build();
                 try {
                     requireClient().update(req, ProductDocument.class);
+                    fanOutUpdate(req);
                 } catch (Exception e) {
                     if (EsErrorClassifier.isNotFound(e)) {
                         es.save(upsert, PRODUCTS);
+                        fanOutSave(upsert);
                     } else {
                         throw e;
                     }
@@ -180,10 +195,12 @@ public class ProductIndexService {
                         .build();
         try {
             requireClient().update(req, ProductDocument.class);
+            fanOutUpdate(req);
         } catch (Exception e) {
             if (EsErrorClassifier.isNotFound(e)) {
                 // Hiếm (update kèm upsert không 404 khi index còn) — index doc đầy đủ.
                 es.save(upsert, PRODUCTS);
+                fanOutSave(upsert);
             } else {
                 throw e;
             }
@@ -254,9 +271,11 @@ public class ProductIndexService {
                         .build();
         try {
             requireClient().update(req, ProductDocument.class);
+            fanOutUpdate(req);
         } catch (Exception e) {
             if (EsErrorClassifier.isNotFound(e)) {
                 es.save(upsert, PRODUCTS);
+                fanOutSave(upsert);
             } else {
                 throw e;
             }
@@ -270,6 +289,61 @@ public class ProductIndexService {
                     "[cdc] ElasticsearchClient chua duoc inject (thieu bean ElasticsearchClient cho constructor 2-arg)");
         }
         return client;
+    }
+
+    /**
+     * Fan-out scripted update sang dual-write target khi migration bật (Task 3).
+     * Copy nguyên script/upsert/id/retryOnConflict, chỉ đổi index. Lỗi dual-write
+     * KHÔNG chặn primary (degrade-and-continue): log warn rồi thôi.
+     */
+    private void fanOutUpdate(
+            co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req) {
+        String target = dualWriteTarget();
+        if (target == null) {
+            return;
+        }
+        try {
+            var copy = new co.elastic.clients.elasticsearch.core.UpdateRequest
+                    .Builder<ProductDocument, ProductDocument>()
+                    .index(target)
+                    .id(req.id())
+                    .script(req.script())
+                    .upsert(req.upsert());
+            if (req.retryOnConflict() != null) {
+                copy.retryOnConflict(req.retryOnConflict());
+            }
+            requireClient().update(copy.build(), ProductDocument.class);
+        } catch (Exception e) {
+            log.warn("[cdc] dual-write update {} -> {} that bai (primary van ok, degrade): {}",
+                    req.id(), target, e.getMessage());
+        }
+    }
+
+    /**
+     * Fan-out save-fallback (doc chưa có / index mất) sang dual-write target.
+     * Cũng degrade-and-continue như {@link #fanOutUpdate}.
+     */
+    private void fanOutSave(ProductDocument upsert) {
+        String target = dualWriteTarget();
+        if (target == null) {
+            return;
+        }
+        try {
+            es.save(upsert, IndexCoordinates.of(target));
+        } catch (Exception e) {
+            log.warn("[cdc] dual-write save {} -> {} that bai (primary van ok, degrade): {}",
+                    upsert.getId(), target, e.getMessage());
+        }
+    }
+
+    /** Dual-write target từ MigrationService, null = tắt (không fan-out). */
+    private String dualWriteTarget() {
+        com.demo.indexer.migration.MigrationService ms = this.migrationService;
+        if (ms == null) {
+            return null;
+        }
+        String target = ms.getDualWriteTarget();
+        return (target == null || target.isBlank()) ? null : target;
     }
 
     /**
