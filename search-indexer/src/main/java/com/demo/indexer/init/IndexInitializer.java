@@ -206,7 +206,8 @@ public class IndexInitializer implements ApplicationRunner {
         try {
             var targetOps = es.indexOps(IndexCoordinates.of(target));
             if (!targetOps.exists()) {
-                return;
+                throw new IllegalStateException("[es] target index " + target
+                        + " khong ton tai, KHONG the gan alias (fail loud)");
             }
             var actions = new org.springframework.data.elasticsearch.core.index.AliasActions();
             // Chỉ gỡ v1 khi v1 tồn tại — remove index không tồn tại làm cả batch alias fail.
