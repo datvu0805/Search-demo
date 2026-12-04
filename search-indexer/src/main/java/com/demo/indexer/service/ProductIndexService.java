@@ -36,22 +36,27 @@ public class ProductIndexService {
 
     /**
      * Raw ES Java client cho scripted update (atomic per-doc, guard version
-     * trong Painless). Inject qua setter để giữ nguyên constructor
-     * {@code ProductIndexService(ElasticsearchOperations)} mà Spring DI và
-     * test dùng — cùng cách {@code IndexInitializer} nhận cả hai bean.
+     * trong Painless). Inject qua constructor cùng {@code ElasticsearchOperations}
+     * — cùng cách {@code IndexInitializer} nhận cả hai bean (fail-fast: thiếu
+     * bean nào Spring lỗi ngay lúc startup). Constructor 1-arg giữ lại cho
+     * tương thích test dựng tay (client null → {@code requireClient()} báo
+     * lỗi rõ thay vì NPE).
      */
-    private co.elastic.clients.elasticsearch.ElasticsearchClient client;
+    private final co.elastic.clients.elasticsearch.ElasticsearchClient client;
 
     /** gRPC sang inventory-service để enrich tồn kho khi doc ES chưa có (event inventory đến trễ). */
     @GrpcClient("inventory-service")
     private InventoryServiceGrpc.InventoryServiceBlockingStub stockClient;
 
     public ProductIndexService(ElasticsearchOperations es) {
-        this.es = es;
+        this(es, null);
     }
 
-    @Autowired(required = false)
-    public void setElasticsearchClient(co.elastic.clients.elasticsearch.ElasticsearchClient client) {
+    @Autowired
+    public ProductIndexService(
+            ElasticsearchOperations es,
+            co.elastic.clients.elasticsearch.ElasticsearchClient client) {
+        this.es = es;
         this.client = client;
     }
 
@@ -116,16 +121,24 @@ public class ProductIndexService {
         upsert.setAttributes(parseAttributes(after));
         upsert.setPrice(after.path("price").asDouble(0));
         upsert.setCategory(after.path("category").asText(null));
-        StockRow row = fetchInventoryRow(id);
-        if (row != null) {
-            java.util.Map<String, Object> e = new java.util.LinkedHashMap<>();
-            e.put("warehouseId", row.warehouseId() != null ? row.warehouseId() : "kho-chinh");
-            e.put("qty", row.quantity());
-            e.put("inStock", row.quantity() > 0);
-            upsert.setStockByWarehouse(java.util.List.of(e));
-            upsert.setStock(row.quantity());
-        } else {
-            upsert.setStock(fetchStock(id));
+        // Enrich chi nuoi upsert (upsert chi dung khi doc chua co — script bo
+        // qua upsert tren doc da ton tai): loi enrich suy bien ve stock-null,
+        // KHONG chan scripted update; inventory event den sau se patch sau.
+        try {
+            StockRow row = fetchInventoryRow(id);
+            if (row != null) {
+                java.util.Map<String, Object> e = new java.util.LinkedHashMap<>();
+                e.put("warehouseId", row.warehouseId() != null ? row.warehouseId() : "kho-chinh");
+                e.put("qty", row.quantity());
+                e.put("inStock", row.quantity() > 0);
+                upsert.setStockByWarehouse(java.util.List.of(e));
+                upsert.setStock(row.quantity());
+            } else {
+                upsert.setStock(fetchStock(id));
+            }
+        } catch (Exception e) {
+            log.info("[cdc] enrich ton kho cho upsert {} that bai, de stock null: {}",
+                    id, e.getMessage());
         }
         upsert.setProductVersion(eventVersion);
         upsert.setUpdatedAt(eventTime);

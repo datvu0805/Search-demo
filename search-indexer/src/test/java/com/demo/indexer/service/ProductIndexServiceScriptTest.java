@@ -36,8 +36,7 @@ class ProductIndexServiceScriptTest {
 
     @BeforeEach
     void setUp() {
-        service = new ProductIndexService(es);
-        service.setElasticsearchClient(client);
+        service = new ProductIndexService(es, client);
     }
 
     private static ObjectNode productPayload() {
@@ -69,6 +68,24 @@ class ProductIndexServiceScriptTest {
         assertThat(req.script()).isNotNull();
         assertThat(req.script().isInline()).isTrue();
         assertThat(req.script().inline().lang()).isEqualTo("painless");
+        assertThat(req.upsert()).isNotNull();
+        assertThat(req.upsert().getPid()).isEqualTo("7");
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void productEvent_enrichFailureDoesNotBlockUpdate() throws Exception {
+        // Trong unit test khong co inventory-service (REST localhost:8082
+        // refused, gRPC stub null) nen enrich suy bien ve stock-null; event
+        // van phai di qua scripted update thay vi fail truoc client.update.
+        service.applyProductEvent(productPayload());
+
+        ArgumentCaptor<UpdateRequest> cap = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(cap.capture(), eq(ProductDocument.class));
+        UpdateRequest<ProductDocument, ProductDocument> req = cap.getValue();
+        assertThat(req.retryOnConflict()).isEqualTo(3);
+        assertThat(req.id()).isEqualTo("7");
+        assertThat(req.script().inline().source()).contains("productVersion");
         assertThat(req.upsert()).isNotNull();
         assertThat(req.upsert().getPid()).isEqualTo("7");
     }
