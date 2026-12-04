@@ -78,6 +78,14 @@ class MigrationServiceTest {
         lenient().doReturn(10L).when(service).countOf(anyString());
     }
 
+    private void stubShadowPass() {
+        ShadowVerifier shadow = new ShadowVerifier(
+                (index, q, topN) -> List.of("A"),
+                (index, ids) -> java.util.Set.of(),
+                List.of("tai nghe sony xm5"));
+        service.setShadowVerifier(shadow);
+    }
+
     private static ObjectNode productPayload() {
         ObjectNode after = JSON.createObjectNode();
         after.put("id", "7");
@@ -103,6 +111,7 @@ class MigrationServiceTest {
     @Test
     void versionNormalize_startV3TargetsProductsV3AndSwitches() throws Exception {
         stubVerifySuccess();
+        stubShadowPass();
 
         MigrationService.MigrationStatus st = service.start("v3");
 
@@ -229,6 +238,7 @@ class MigrationServiceTest {
     @Test
     void abort_afterDoneIsNoOp() throws Exception {
         stubVerifySuccess();
+        stubShadowPass();
         MigrationService.MigrationStatus done = service.start("v3");
         assertThat(done.state()).isEqualTo(MigrationService.State.DONE);
 
@@ -282,6 +292,20 @@ class MigrationServiceTest {
 
         assertThat(st.state()).isEqualTo(MigrationService.State.FAILED);
         assertThat(st.message()).containsIgnoringCase("shadow");
+        verify(initializer, never()).switchAliasesTo(anyString());
+        assertThat(service.getDualWriteTarget()).isEqualTo("products-v3");
+    }
+
+    @Test
+    void absentShadowVerifier_blocksSwitchAndKeepsDualWriteOn() throws Exception {
+        // Fail-closed: khong set ShadowVerifier bean -> verify FAILED, CHAN switch,
+        // GIU dual-write (truoc day fail-open: skip + switch).
+        stubVerifySuccess();
+
+        MigrationService.MigrationStatus st = service.start("3");
+
+        assertThat(st.state()).isEqualTo(MigrationService.State.FAILED);
+        assertThat(st.message()).containsIgnoringCase("shadow-verifier");
         verify(initializer, never()).switchAliasesTo(anyString());
         assertThat(service.getDualWriteTarget()).isEqualTo("products-v3");
     }

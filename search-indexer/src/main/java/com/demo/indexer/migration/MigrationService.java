@@ -92,7 +92,7 @@ public class MigrationService {
     /** Backfill runner (chỉ có bean khi chạy profile {@code backfill}); vắng thì skip có ghi chú. */
     private volatile BackfillRunner backfillRunner;
 
-    /** Shadow-verifier (optional; vắng thì skip có ghi chú, không chặn switch). */
+    /** Shadow-verifier (optional bean); VANG MAT -> verify FAILED, CHAN switch (fail-closed). */
     private volatile ShadowVerifier shadowVerifier;
 
     private volatile State state = State.IDLE;
@@ -232,7 +232,8 @@ public class MigrationService {
             }
 
             // Shadow-verify (Task 4): diff top-N pid 2 alias; lech -> FAILED,
-            // CHAN switch, GIU dual-write. Purge KHONG nam trong flow switch.
+            // CHAN switch, GIU dual-write. Bean vang mat -> FAILED fail-closed.
+            // Purge KHONG nam trong flow switch.
             ShadowVerifier sv = this.shadowVerifier;
             if (sv != null) {
                 ShadowVerifier.ShadowReport rep;
@@ -256,7 +257,9 @@ public class MigrationService {
                 this.message = "shadow-verify khop " + rep.total() + "/" + rep.total()
                         + " query top-" + ShadowVerifier.topN();
             } else {
-                this.message = "shadow-verify skip (khong co bean), lag-gate da dat";
+                // Fail-closed: thieu ShadowVerifier bean thi KHONG switch.
+                return mark(State.FAILED, "shadow-verifier bean vang mat, KHONG switch (fail-closed)"
+                        + " — GIU dual-write de target bat kip");
             }
 
             // Cutover atomic + health-check (tái dùng, không viết lại).
