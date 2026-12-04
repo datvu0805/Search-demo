@@ -270,6 +270,23 @@ class MigrationServiceTest {
     }
 
     @Test
+    void shadowMismatch_blocksSwitchAndKeepsDualWriteOn() throws Exception {
+        stubVerifySuccess();
+        ShadowVerifier shadow = new ShadowVerifier(
+                (index, q, topN) -> index.equals("products-v3") ? List.of("X") : List.of("Y"),
+                (index, ids) -> java.util.Set.of(),
+                List.of("tai nghe sony xm5"));
+        service.setShadowVerifier(shadow);
+
+        MigrationService.MigrationStatus st = service.start("3");
+
+        assertThat(st.state()).isEqualTo(MigrationService.State.FAILED);
+        assertThat(st.message()).containsIgnoringCase("shadow");
+        verify(initializer, never()).switchAliasesTo(anyString());
+        assertThat(service.getDualWriteTarget()).isEqualTo("products-v3");
+    }
+
+    @Test
     void lagReport_mapsToStatusShape() {
         // Shape Task 4 drive end-to-end: state/version/target/dualWrite/lag/counts/message.
         lenient().when(dlqService.lag()).thenReturn(

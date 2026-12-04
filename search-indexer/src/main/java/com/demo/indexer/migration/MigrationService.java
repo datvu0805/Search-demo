@@ -92,6 +92,9 @@ public class MigrationService {
     /** Backfill runner (chỉ có bean khi chạy profile {@code backfill}); vắng thì skip có ghi chú. */
     private volatile BackfillRunner backfillRunner;
 
+    /** Shadow-verifier (optional; vắng thì skip có ghi chú, không chặn switch). */
+    private volatile ShadowVerifier shadowVerifier;
+
     private volatile State state = State.IDLE;
     private volatile String version;
     private volatile String target;
@@ -118,6 +121,11 @@ public class MigrationService {
     @Autowired(required = false)
     public void setBackfillRunner(BackfillRunner backfillRunner) {
         this.backfillRunner = backfillRunner;
+    }
+
+    @Autowired(required = false)
+    public void setShadowVerifier(ShadowVerifier shadowVerifier) {
+        this.shadowVerifier = shadowVerifier;
     }
 
     /** Test chỉnh nhịp nghỉ giữa các vòng verify (default 1000ms). */
@@ -221,6 +229,34 @@ public class MigrationService {
                         + " (lag=" + lag + " nguong=" + threshold
                         + " source=" + sourceCount + " target=" + targetCount
                         + ", can " + rounds + " vong lien tiep) — GIU dual-write de target bat kip");
+            }
+
+            // Shadow-verify (Task 4): diff top-N pid 2 alias; lech -> FAILED,
+            // CHAN switch, GIU dual-write. Purge KHONG nam trong flow switch.
+            ShadowVerifier sv = this.shadowVerifier;
+            if (sv != null) {
+                ShadowVerifier.ShadowReport rep;
+                try {
+                    rep = sv.verify(IndexInitializer.WRITE_ALIAS, targetIndex);
+                } catch (Exception e) {
+                    return mark(State.FAILED, "shadow-verify loi: " + e.getMessage()
+                            + " — CHAN switch, GIU dual-write de target bat kip");
+                }
+                if (!rep.passed()) {
+                    StringBuilder sb = new StringBuilder("shadow-verify lech ")
+                            .append(rep.mismatches().size()).append("/").append(rep.total())
+                            .append(" query (top-").append(ShadowVerifier.topN()).append(")");
+                    for (ShadowVerifier.QueryDiff d : rep.mismatches()) {
+                        sb.append(" [").append(d.query()).append(": ")
+                                .append(d.sourceTop()).append(" vs ").append(d.targetTop())
+                                .append(" fields=").append(d.fields()).append("]");
+                    }
+                    return mark(State.FAILED, sb + " — CHAN switch, GIU dual-write de target bat kip");
+                }
+                this.message = "shadow-verify khop " + rep.total() + "/" + rep.total()
+                        + " query top-" + ShadowVerifier.topN();
+            } else {
+                this.message = "shadow-verify skip (khong co bean), lag-gate da dat";
             }
 
             // Cutover atomic + health-check (tái dùng, không viết lại).
