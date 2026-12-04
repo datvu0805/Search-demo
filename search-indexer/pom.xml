@@ -45,6 +45,12 @@
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
+        <!-- Unit test (JUnit 5 + AssertJ + Mockito) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
         <!-- gRPC client để enrich tồn kho từ inventory-service -->
         <dependency>
             <groupId>net.devh</groupId>
