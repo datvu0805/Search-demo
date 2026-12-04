@@ -92,11 +92,19 @@ public class DlqService {
      * Loi replay thuan: doc tu committed offset, gui tuan tu tung partition,
      * chi commit tien to thanh cong lien tuc moi partition.
      * <p>
-     * - Record thieu header topic goc: bo qua (khong dem moved), khong commit
-     *   qua mat no, nhung khong chan record sau / partition khac.
-     * - Sender nem loi: dung partition do, partition khac van gui + commit
-     *   phan thanh cong; loi duoc ghi vao note (khong propagate de giu
-     *   commit da thuc hien).
+     * Ngu nghia da chot (controller ruling, khong thuong luong lai):
+     * <ul>
+     *   <li>(a) Khong bao gio nem loi khi sender hong — commit phan thanh cong
+     *       truoc, dong bang commit cua partition hong, dung poll tiep va tra
+     *       {@link ReplayResult} binh thuong voi note ghi {@code moved/total +
+     *       partition/offset + ly do}.</li>
+     *   <li>(b) Record thieu header topic goc = skip (log warn): khong dem
+     *       {@code moved}, khong cho commit cua partition vuot qua no, nhung
+     *       record offset sau van duoc gui.</li>
+     *   <li>(c) Sender nem loi chi dung partition do trong batch hien tai,
+     *       nhung huy moi poll ke tiep cho MOI partition (tranh quay nong
+     *       vao sender hong; operator retry tu offset da commit).</li>
+     * </ul>
      */
     ReplayResult replayFrom(Consumer<String, String> consumer, Sender sender, int max) {
         List<TopicPartition> partitions = partitionsOf(consumer, DLQ_TOPIC);
@@ -109,6 +117,7 @@ public class DlqService {
         seekPastCommitted(consumer, partitions);
 
         int moved = 0;
+        int total = 0;
         String failure = null;
         boolean senderDown = false;
         Map<TopicPartition, OffsetAndMetadata> commits = new HashMap<>();
@@ -139,6 +148,7 @@ public class DlqService {
                     if (halted.contains(tp)) {
                         continue;
                     }
+                    total++;
                     String originalTopic = header(rec, KafkaHeaders.DLT_ORIGINAL_TOPIC);
                     if (originalTopic == null) {
                         log.warn("[dlq] bo qua message thieu header topic goc (offset {})", rec.offset());
@@ -159,7 +169,8 @@ public class DlqService {
                         broken.put(tp, true);
                         halted.add(tp);
                         if (failure == null) {
-                            failure = ex.getMessage();
+                            failure = "sender that bai (partition " + tp.partition()
+                                    + " offset " + rec.offset() + "): " + ex.getMessage();
                         }
                         // Dung partition nay; het batch thi dung han de khoi quay
                         // GUI vao sender hong (van commit phan thanh cong).
@@ -186,11 +197,11 @@ public class DlqService {
         if (moved == 0) {
             return new ReplayResult(0, failure == null
                     ? "Khong co message DLQ moi"
-                    : "Khong replay duoc message nao: " + failure);
+                    : "Khong replay duoc message nao (0/" + total + "): " + failure);
         }
         return new ReplayResult(moved, failure == null
-                ? "Da ban lai " + moved + " event ve topic goc"
-                : "Da ban lai " + moved + " event ve topic goc (dung som: " + failure + ")");
+                ? "Da ban lai " + moved + "/" + total + " event ve topic goc"
+                : "Da ban lai " + moved + "/" + total + " event ve topic goc (dung som: " + failure + ")");
     }
 
     /** Thống kê cho FE + cảnh báo log khi tồn đọng vượt ngưỡng. */

@@ -3,6 +3,7 @@ package com.demo.indexer.dlq;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.MockConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.consumer.OffsetResetStrategy;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
@@ -13,6 +14,7 @@ import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.KafkaHeaders;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -83,5 +85,20 @@ class DlqServiceReplayTest {
         assertThat(r.moved()).isEqualTo(2);
         assertThat(sends.get()).isEqualTo(2);
         assertThat(consumer.committed(Set.of(tp)).get(tp).offset()).isEqualTo(1L);
+    }
+
+    @Test
+    void replay_resumesFromCommittedOffset() {
+        // Khoa fix seekPastCommitted: committed offset = offset KE TIEP can doc.
+        consumer.commitSync(Map.of(tp, new OffsetAndMetadata(5L)));
+        for (int i = 5; i < 8; i++) {
+            consumer.addRecord(rec(i, true));
+        }
+        var sentKeys = new ArrayList<String>();
+        DlqService.Sender sender = (topic, key, value) -> sentKeys.add(key);
+        DlqService.ReplayResult r = service.replayFrom(consumer, sender, 10);
+        assertThat(r.moved()).isEqualTo(3);
+        assertThat(sentKeys).containsExactly("k5", "k6", "k7");
+        assertThat(consumer.committed(Set.of(tp)).get(tp).offset()).isEqualTo(8L);
     }
 }
