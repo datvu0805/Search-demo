@@ -1,6 +1,7 @@
 package com.demo.indexer.backfill;
 
 import com.demo.indexer.document.ProductDocument;
+import com.demo.indexer.init.IndexInitializer;
 import com.demo.inventory.grpc.InventoryProto;
 import com.demo.inventory.grpc.InventoryServiceGrpc;
 import com.demo.product.grpc.ProductProto;
@@ -14,13 +15,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.ApplicationArguments;
 import org.springframework.boot.ApplicationRunner;
 import org.springframework.context.annotation.Profile;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
-import org.springframework.data.elasticsearch.core.document.Document;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 import org.springframework.stereotype.Component;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -33,8 +31,8 @@ import java.util.Set;
  * <p>
  * - Chi chay voi profile {@code backfill}; khong cat alias that trong task nay.
  * - Luong: stream product theo keyset ({@code id > last_id} ASC, page 100) ->
- *   lay stock bulk 100 id/call -> ghi bulk ES vao target index (hoac chi dem
- *   khi dry-run). Log checkpoint {@code last_id} moi batch de resume.
+ *   lay stock bulk 100 id/call -> ghi bulk ES 500 doc/lan vao target index
+ *   (hoac chi dem khi dry-run). Log checkpoint {@code last_id} moi batch de resume.
  * - Env: {@code BACKFILL_TARGET_VERSION} (mac dinh {@code "2-test"}),
  *   {@code BACKFILL_DRY_RUN} ({@code true} mac dinh, chi {@code "false"} moi ghi),
  *   {@code BACKFILL_FROM_ID} (checkpoint resume, mac dinh 0).
@@ -49,6 +47,8 @@ public class BackfillRunner implements ApplicationRunner {
     static final int PAGE_SIZE = 100;
     /** So id toi da moi call GetStocks bulk (Task 2). */
     static final int STOCK_BATCH = 100;
+    /** So doc toi da moi lan ghi bulk ES (page stream van 100). */
+    static final int BULK_SIZE = 500;
 
     /**
      * Target that khong bao gio duoc ghi that trong task nay (alias/prod that).
@@ -58,6 +58,7 @@ public class BackfillRunner implements ApplicationRunner {
             Set.of("products", "products-v2", "products-read", "products-write");
 
     private final ElasticsearchOperations es;
+    private final IndexInitializer initializer;
 
     @GrpcClient("product-service")
     private ProductServiceGrpc.ProductServiceBlockingStub productStub;
@@ -68,17 +69,19 @@ public class BackfillRunner implements ApplicationRunner {
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Autowired
-    public BackfillRunner(ElasticsearchOperations es) {
-        this(es, null, null);
+    public BackfillRunner(ElasticsearchOperations es, IndexInitializer initializer) {
+        this(es, null, null, initializer);
     }
 
     /** Test/dung tay: truyen thang stub (Spring dung @GrpcClient fields khi chay that). */
     public BackfillRunner(ElasticsearchOperations es,
                           ProductServiceGrpc.ProductServiceBlockingStub productStub,
-                          InventoryServiceGrpc.InventoryServiceBlockingStub inventoryStub) {
+                          InventoryServiceGrpc.InventoryServiceBlockingStub inventoryStub,
+                          IndexInitializer initializer) {
         this.es = es;
         this.productStub = productStub;
         this.inventoryStub = inventoryStub;
+        this.initializer = initializer;
     }
 
     /** Ket qua 1 lan backfill: so doc stream / so doc da ghi / checkpoint cuoi. */
@@ -121,7 +124,7 @@ public class BackfillRunner implements ApplicationRunner {
             throw new IllegalStateException("[backfill] TU CHOI ghi that vao target bao ve "
                     + target + " (task nay chi backfill index thu / dry-run)");
         }
-        ensureTargetIndex(target);
+        ensureTargetIndex(target, version.strip());
         BackfillResult r = execute(fromId, dryRun, target);
         log.info("[backfill] done target={} dryRun={} streamed={} written={} lastId={}",
                 target, dryRun, r.streamed(), r.written(), r.lastId());
@@ -129,13 +132,15 @@ public class BackfillRunner implements ApplicationRunner {
 
     /**
      * Chay backfill: lap stream theo {@code last_id} den khi gap page rong.
-     * Dry-run thi chi dem (KHONG goi ES write); real-run ghi bulk 1 lan/page.
+     * Dry-run thi chi dem (KHONG goi ES write); real-run gom doc qua cac
+     * page va ghi bulk {@code BULK_SIZE} doc/lan (page stream van 100).
      */
     public BackfillResult execute(long fromId, boolean dryRun, String targetIndex) {
         IndexCoordinates coords = IndexCoordinates.of(targetIndex);
         long lastId = fromId;
         long streamed = 0;
         long written = 0;
+        List<ProductDocument> buffer = new ArrayList<>(BULK_SIZE);
         while (true) {
             ProductProto.StreamRequest req = ProductProto.StreamRequest.newBuilder()
                     .setLastId(lastId)
@@ -147,18 +152,25 @@ public class BackfillRunner implements ApplicationRunner {
                 break;
             }
             Map<Long, InventoryProto.StockEntry> stocks = fetchStocks(page);
-            List<ProductDocument> docs = new ArrayList<>(page.size());
             for (ProductProto.ProductMessage m : page) {
-                docs.add(toDocument(m, stocks.get(m.getId())));
+                buffer.add(toDocument(m, stocks.get(m.getId())));
             }
             if (!dryRun) {
-                es.save(docs, coords);
-                written += docs.size();
+                while (buffer.size() >= BULK_SIZE) {
+                    List<ProductDocument> batch = new ArrayList<>(buffer.subList(0, BULK_SIZE));
+                    es.save(batch, coords);
+                    written += batch.size();
+                    buffer.subList(0, BULK_SIZE).clear();
+                }
             }
             streamed += page.size();
             lastId = page.get(page.size() - 1).getId();
             log.info("[backfill] batch docs={} last_id={} target={} dryRun={}",
                     page.size(), lastId, targetIndex, dryRun);
+        }
+        if (!dryRun && !buffer.isEmpty()) {
+            es.save(buffer, coords);
+            written += buffer.size();
         }
         return new BackfillResult(streamed, written, lastId);
     }
@@ -211,35 +223,18 @@ public class BackfillRunner implements ApplicationRunner {
     }
 
     /**
-     * Dam bao target index ton tai truoc khi ghi. Khong goi thang
-     * {@code IndexInitializer.createVersionedIndex} (package-visible ben package
-     * {@code init}, khong goi duoc tu day ma khong sua file do) nen dung lai
-     * cung resource settings/mapping de tao index tuong duong.
+     * Dam bao target index ton tai truoc khi ghi: uy thac tao index cho
+     * {@code IndexInitializer.createVersionedIndex} (builder chung, co
+     * {@code SEARCH_SYNONYMS_LINES} synonym-env override).
      */
-    private void ensureTargetIndex(String target) throws Exception {
+    void ensureTargetIndex(String target, String version) throws Exception {
         var ops = es.indexOps(IndexCoordinates.of(target));
         if (ops.exists()) {
             log.info("[backfill] target index {} da ton tai", target);
             return;
         }
-        try {
-            Map<String, Object> settings = mapper.readValue(
-                    readResource("es/products-settings.json"), new TypeReference<>() {
-                    });
-            Document mapping = Document.parse(readResource("es/products-mapping.json"));
-            ops.create(settings, mapping);
-        } catch (Exception e) {
-            log.warn("[backfill] khong doc duoc resource mapping, tao index rong {}: {}",
-                    target, e.getMessage());
-            ops.create();
-        }
-        log.info("[backfill] tao target index {}", target);
-    }
-
-    private static String readResource(String path) throws Exception {
-        try (var in = new ClassPathResource(path).getInputStream()) {
-            return new String(in.readAllBytes(), StandardCharsets.UTF_8);
-        }
+        initializer.createVersionedIndex(version);
+        log.info("[backfill] tao target index {} (qua IndexInitializer)", target);
     }
 
     private static String emptyToNull(String v) {

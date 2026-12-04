@@ -81,7 +81,7 @@ public class IndexInitializer implements ApplicationRunner {
      * 100, K=3 (chỉ dùng khi dual-write/backfill version mới — lần này chỉ
      * đảm bảo alias, không cần vòng chờ lag).
      */
-    void createVersionedIndex(String version) throws Exception {
+    public void createVersionedIndex(String version) throws Exception {
         String index = indexNameFor(version);
         var ops = es.indexOps(IndexCoordinates.of(index));
         if (!ops.exists()) {
