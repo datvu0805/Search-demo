@@ -20,6 +20,7 @@ import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -189,6 +190,83 @@ class MigrationServiceTest {
         assertThat(st.targetIndex()).isEqualTo("products-v2");
         verify(initializer).switchAliasesTo("products-v2");
         assertThat(service.getDualWriteTarget()).isNull();
+    }
+
+    @Test
+    void concurrentAbort_midRunTerminatesAbortedPromptly() throws Exception {
+        // start block lâu trong verify (lag rớt + sleep dài); abort từ thread
+        // khác phải vào được ngay (không kẹt sau monitor của start) và start
+        // kết thúc ABORTED promptly thay vì chạy hết full run.
+        stubVerifyLagBlocked();
+        service.setVerifyIntervalMs(30_000);
+        AtomicReference<MigrationService.MigrationStatus> result = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                result.set(service.start("3"));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        t.start();
+        long deadline = System.currentTimeMillis() + 10_000;
+        while (service.getDualWriteTarget() == null && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertThat(service.getDualWriteTarget()).isEqualTo("products-v3");
+
+        long abortAt = System.currentTimeMillis();
+        MigrationService.MigrationStatus abortStatus = service.abort();
+        assertThat(System.currentTimeMillis() - abortAt).isLessThan(2_000);
+        assertThat(abortStatus.state()).isEqualTo(MigrationService.State.ABORTED);
+
+        t.join(10_000);
+        assertThat(t.isAlive()).isFalse();
+        assertThat(result.get().state()).isEqualTo(MigrationService.State.ABORTED);
+        assertThat(service.getDualWriteTarget()).isNull();
+        assertThat(service.status().state()).isEqualTo(MigrationService.State.ABORTED);
+    }
+
+    @Test
+    void abort_afterDoneIsNoOp() throws Exception {
+        stubVerifySuccess();
+        MigrationService.MigrationStatus done = service.start("v3");
+        assertThat(done.state()).isEqualTo(MigrationService.State.DONE);
+
+        MigrationService.MigrationStatus st = service.abort();
+
+        assertThat(st.state()).isEqualTo(MigrationService.State.DONE);
+        assertThat(service.status().message()).isEqualTo(done.message());
+    }
+
+    @Test
+    void rollback_whileInProgressIsRefused() throws Exception {
+        stubVerifyLagBlocked();
+        service.setVerifyIntervalMs(30_000);
+        AtomicReference<MigrationService.MigrationStatus> result = new AtomicReference<>();
+        Thread t = new Thread(() -> {
+            try {
+                result.set(service.start("3"));
+            } catch (Exception e) {
+                throw new RuntimeException(e);
+            }
+        });
+        t.start();
+        try {
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (service.getDualWriteTarget() == null && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            assertThat(service.getDualWriteTarget()).isEqualTo("products-v3");
+
+            org.junit.jupiter.api.Assertions.assertThrows(
+                    IllegalStateException.class, () -> service.rollback("2"));
+            verify(initializer, never()).switchAliasesTo(anyString());
+        } finally {
+            service.abort();
+            t.join(10_000);
+        }
+        assertThat(t.isAlive()).isFalse();
+        assertThat(result.get().state()).isEqualTo(MigrationService.State.ABORTED);
     }
 
     @Test

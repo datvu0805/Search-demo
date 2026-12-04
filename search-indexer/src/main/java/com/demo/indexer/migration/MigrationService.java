@@ -138,25 +138,35 @@ public class MigrationService {
     /**
      * Chạy full flow migration sang version mới (đồng bộ trên thread gọi).
      * Verify fail → state FAILED nhưng GIỮ dual-write để target bắt kịp.
+     * <p>
+     * Chỉ giữ monitor trong guard ngắn đầu hàm (chống double-start qua
+     * compare-and-set state); phần blocking (backfill + verify sleeps) chạy
+     * KHÔNG giữ lock để abort() từ thread khác luôn vào được và
+     * {@code abortRequested} (volatile) được start nhìn thấy trong vòng lặp.
      */
-    public synchronized MigrationStatus start(String version) throws Exception {
-        if (state == State.IN_PROGRESS) {
-            throw new IllegalStateException("[migration] migration dang chay (version " + this.version + ")");
+    public MigrationStatus start(String version) throws Exception {
+        final String targetIndex;
+        final String v;
+        synchronized (this) {
+            if (state == State.IN_PROGRESS) {
+                throw new IllegalStateException("[migration] migration dang chay (version " + this.version + ")");
+            }
+            String norm = version == null ? "" : version.strip();
+            if (norm.isEmpty()) {
+                throw new IllegalArgumentException("[migration] version trong");
+            }
+            v = norm;
+            // Normalize ONCE qua indexNameFor ("v3"/"3" -> products-v3).
+            targetIndex = IndexInitializer.indexNameFor(v);
+            this.state = State.IN_PROGRESS;
+            this.version = v;
+            this.target = targetIndex;
+            this.abortRequested = false;
+            this.consecutiveOk = 0;
+            this.lag = -1;
+            this.sourceCount = -1;
+            this.targetCount = -1;
         }
-        String v = version == null ? "" : version.strip();
-        if (v.isEmpty()) {
-            throw new IllegalArgumentException("[migration] version trong");
-        }
-        // Normalize ONCE qua indexNameFor ("v3"/"3" -> products-v3).
-        String targetIndex = IndexInitializer.indexNameFor(v);
-        this.state = State.IN_PROGRESS;
-        this.version = v;
-        this.target = targetIndex;
-        this.abortRequested = false;
-        this.consecutiveOk = 0;
-        this.lag = -1;
-        this.sourceCount = -1;
-        this.targetCount = -1;
 
         // Pre-check: target phải trống (từ chối ghi đè index đã có dữ liệu).
         if (targetExists(targetIndex) && countOf(targetIndex) > 0) {
@@ -222,8 +232,20 @@ public class MigrationService {
         }
     }
 
-    /** Hủy migration: tắt dual-write ngay, state ABORTED (idempotent). */
-    public synchronized MigrationStatus abort() {
+    /**
+     * Hủy migration: chỉ set cờ volatile {@code abortRequested} + tắt dual-write
+     * optimistically, KHÔNG giữ monitor (để abort từ REST thread luôn vào
+     * được trong khi {@code start()} đang block ở thread khác). Start là bên
+     * quyết định cuối: khi thấy cờ trong vòng lặp, start tự clear dual-write
+     * lần nữa (idempotent) rồi chuyển ABORTED. Clear ở đây race-safe vì start
+     * chỉ set target MỘT lần lúc mở đầu, không bao giờ set lại sau đó.
+     * No-op khi đã DONE/IDLE (không lùi state terminal về ABORTED).
+     */
+    public MigrationStatus abort() {
+        State s = state;
+        if (s == State.DONE || s == State.IDLE) {
+            return status();
+        }
         abortRequested = true;
         dualWriteTarget.set(null);
         return mark(State.ABORTED, "da abort, dual-write TAT, alias giu nguyen");
@@ -231,9 +253,14 @@ public class MigrationService {
 
     /**
      * Rollback: switch cả 2 alias về index của version cũ (fail loud nếu index
-     * chưa tồn tại), tắt dual-write.
+     * chưa tồn tại), tắt dual-write. Từ chối khi migration đang IN_PROGRESS
+     * (không switch giữa chừng — abort trước rồi hãy rollback).
      */
     public synchronized MigrationStatus rollback(String version) throws Exception {
+        if (state == State.IN_PROGRESS) {
+            throw new IllegalStateException("[migration] migration dang chay (version " + this.version
+                    + "), KHONG rollback giua chung — abort truoc roi hay rollback");
+        }
         String v = version == null ? "" : version.strip();
         if (v.isEmpty()) {
             throw new IllegalArgumentException("[migration] rollback version trong");
@@ -250,7 +277,7 @@ public class MigrationService {
         return mark(State.ROLLED_BACK, "rollback alias -> " + targetIndex + " xong, dual-write TAT");
     }
 
-    private MigrationStatus mark(State s, String msg) {
+    private synchronized MigrationStatus mark(State s, String msg) {
         this.state = s;
         this.message = msg;
         log.info("[migration] {}: {}", s, msg);
@@ -261,15 +288,24 @@ public class MigrationService {
         return mark(State.FAILED, msg);
     }
 
+    /**
+     * Nghỉ giữa các vòng verify theo từng nhịp ngắn (50ms) để abort giữa
+     * sleep được start nhìn thấy promptly thay vì ngủ hết cả interval dài.
+     */
     private void sleepBetweenRounds() {
         if (verifyIntervalMs <= 0) {
             return;
         }
-        try {
-            Thread.sleep(verifyIntervalMs);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            abortRequested = true;
+        long remaining = verifyIntervalMs;
+        while (remaining > 0 && !abortRequested) {
+            try {
+                Thread.sleep(Math.min(50, remaining));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                abortRequested = true;
+                return;
+            }
+            remaining -= 50;
         }
     }
 
