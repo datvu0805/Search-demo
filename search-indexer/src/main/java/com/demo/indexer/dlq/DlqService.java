@@ -63,7 +63,8 @@ public class DlqService {
                 .register(registry);
     }
 
-    public record DlqStats(long retryAttempts, long dlqReceived, long dlqPending, long replayed) {
+    public record DlqStats(long retryAttempts, long dlqReceived, long dlqPending, long replayed,
+                           long dlqPublishFailed) {
     }
 
     public record ReplayResult(int moved, String note) {
@@ -214,7 +215,8 @@ public class DlqService {
                 counterOf(registry, "cdc.retry.attempts"),
                 counterOf(registry, "cdc.dlq.received"),
                 pending,
-                counterOf(registry, "cdc.dlq.replayed"));
+                counterOf(registry, "cdc.dlq.replayed"),
+                counterOf(registry, "cdc.dlq.publish_failed"));
     }
 
     // ===== helpers =====
