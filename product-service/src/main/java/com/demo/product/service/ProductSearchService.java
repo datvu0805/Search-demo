@@ -143,6 +143,10 @@ public class ProductSearchService {
                         .fields("name^3", "name.standard", "searchText")
                         .query(keyword)
                         .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BoolPrefix)))
+                // Xóa mềm: suggest cũng loại hàng đã xóa (suggest dựng tay,
+                // không qua SearchQueryBuilder nên thêm filter riêng).
+                .withFilter(fb -> fb.bool(b -> b
+                        .mustNot(m -> m.exists(e -> e.field("deleted_at")))))
                 .withPageable(PageRequest.of(0, safeSize))
                 .build();
         try {
