@@ -33,4 +33,35 @@ public class InventoryGrpcService extends InventoryServiceGrpc.InventoryServiceI
         observer.onNext(resp);
         observer.onCompleted();
     }
+
+    /**
+     * Tra bulk tồn kho (backfill DB → ES batch 100 id/lần).
+     * <p>
+     * - Trả 1 entry cho MỌI product_id được hỏi (giữ thứ tự request):
+     *   chưa từng nhập kho → quantity 0 + warehouse rỗng (client dùng kho
+     *   mặc định {@code kho-chinh}), cùng ngữ nghĩa với {@code getStock}.
+     */
+    @Override
+    public void getStocks(InventoryProto.GetStocksRequest request,
+                          StreamObserver<InventoryProto.GetStocksResponse> observer) {
+        java.util.Map<Long, com.demo.inventory.entity.Inventory> found = new java.util.HashMap<>();
+        for (com.demo.inventory.entity.Inventory inv : service.getByProductIds(request.getProductIdsList())) {
+            found.put(inv.getProductId(), inv);
+        }
+        InventoryProto.GetStocksResponse.Builder resp = InventoryProto.GetStocksResponse.newBuilder();
+        for (long pid : request.getProductIdsList()) {
+            com.demo.inventory.entity.Inventory inv = found.get(pid);
+            InventoryProto.StockEntry.Builder e = InventoryProto.StockEntry.newBuilder()
+                    .setProductId(pid);
+            if (inv != null) {
+                e.setQuantity(inv.getQuantity());
+                if (inv.getWarehouseId() != null) {
+                    e.setWarehouseId(inv.getWarehouseId());
+                }
+            }
+            resp.addEntries(e.build());
+        }
+        observer.onNext(resp.build());
+        observer.onCompleted();
+    }
 }

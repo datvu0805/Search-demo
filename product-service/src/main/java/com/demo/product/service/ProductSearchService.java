@@ -1,12 +1,13 @@
 package com.demo.product.service;
 
-import co.elastic.clients.elasticsearch._types.FieldValue;
-import co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery;
-import co.elastic.clients.json.JsonData;
 import com.demo.product.dto.SearchPage;
 import com.demo.product.search.ProductDoc;
+import com.demo.product.search.SearchParams;
+import com.demo.product.search.SearchQueryBuilder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.elasticsearch.NoSuchIndexException;
@@ -27,12 +28,14 @@ import java.util.List;
  * <p>
  * - Controller chỉ nhận param/validate, mọi cách dựng query nằm ở đây.
  * - q trống = match-all (để trang admin liệt kê).
- * - q có chữ = multi-match kiểu e-commerce: {@code name^3 + searchText +
- *   nameNoaccent^2 + name.standard + description} với fuzziness AUTO
- *   (gõ sai 1-2 ký tự vẫn ra) và operator AND (đủ từ mới match, đỡ nhiễu).
- * - category/brand/minPrice/maxPrice/inStock là filter (không ảnh hưởng điểm relevance).
+ * - q có chữ = bool should + minimum_should_match=1: clause precision
+ *   (best_fields AND + fuzz, giữ hành vi typo/không dấu cũ) + clause recall
+ *   synonym (OR, search_analyzer vi_search) + should phrase tên/mô tả gộp,
+ *   term pid exact, match brand_text (chỉ cộng điểm, filter giữ nguyên).
+ * - category/brand/minPrice/maxPrice/inStock/attrs là filter (không ảnh hưởng điểm relevance).
  * - sort mặc định khi có q = relevance (điểm ES); sort newest/priceAsc/priceDesc/bestseller
- *   khi user chọn. Mọi sort đều tie-break _id để cursor ổn định.
+ *   khi user chọn. Mọi sort đều tie-break pid (keyword copy của _id,
+ *   vì ES cấm sort trực tiếp _id) để cursor ổn định.
  * - Chặn deep-paging (from &gt; 1000): dùng search_after để đi tiếp.
  */
 @Service
@@ -43,6 +46,7 @@ public class ProductSearchService {
     static final int MAX_SIZE = 50;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Logger log = LoggerFactory.getLogger(ProductSearchService.class);
 
     private final ElasticsearchOperations es;
 
@@ -53,6 +57,7 @@ public class ProductSearchService {
     public SearchPage search(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
                              Boolean inStock, String warehouseId,
+                             String attrs,
                              String sort, int page, int size,
                              String searchAfter) {
         int safePage = Math.max(page, 0);
@@ -74,62 +79,19 @@ public class ProductSearchService {
                         ? PageRequest.of(safePage, safeSize)
                         : PageRequest.of(safePage, safeSize, springSort));
 
-        if (q == null || q.isBlank()) {
-            nb.withQuery(qb -> qb.matchAll(ma -> ma));
-        } else {
-            String keyword = q.strip();
-            // Khớp từ gộp CocCoc (boost cao) + gộp searchText + bản bỏ dấu +
-            // từng từ đơn (recall: gõ "dien" vẫn ra "Điện thoại") + mô tả.
-            // Fuzziness AUTO: sai 1-2 ký tự vẫn ra. Operator AND: đủ từ mới match.
-            nb.withQuery(qb -> qb.multiMatch(m -> m
-                    .fields("name^3", "searchText", "nameNoaccent^2",
-                            "name.standard", "description", "description.standard")
-                    .query(keyword)
-                    .fuzziness("AUTO")
-                    .operator(co.elastic.clients.elasticsearch._types.query_dsl.Operator.And)
-                    .type(co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType.BestFields)));
+        java.util.Map<String, String> attrMap;
+        try {
+            attrMap = com.demo.product.dto.Facets.parseAttrs(attrs);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
-
-        // Gộp mọi điều kiện vào ĐÚNG 1 filter (bool) vì builder chỉ giữ 1 filter duy nhất.
-        BoolQuery.Builder filters = new BoolQuery.Builder();
-        if (category != null && !category.isBlank()) {
-            String c = category.strip();
-            filters.filter(fb -> fb.term(t -> t.field("category").value(FieldValue.of(c))));
-        }
-        if (brand != null && !brand.isBlank()) {
-            String b = brand.strip();
-            filters.filter(fb -> fb.term(t -> t.field("brand").value(FieldValue.of(b))));
-        }
-        if (minPrice != null || maxPrice != null) {
-            filters.filter(fb -> fb.range(r -> {
-                var rb = r.field("price");
-                if (minPrice != null) {
-                    rb.gte(JsonData.of(minPrice.doubleValue()));
-                }
-                if (maxPrice != null) {
-                    rb.lte(JsonData.of(maxPrice.doubleValue()));
-                }
-                return rb;
-            }));
-        }
-        if (Boolean.TRUE.equals(inStock)) {
-            if (warehouseId != null && !warehouseId.isBlank()) {
-                // Lọc đúng 1 kho kiểu e-commerce: entry nested của kho đó còn hàng.
-                String w = warehouseId.strip();
-                filters.filter(fb -> fb.nested(n -> n.path("stockByWarehouse")
-                        .query(qb -> qb.bool(b -> b
-                                .filter(f -> f.term(t -> t.field("stockByWarehouse.warehouseId")
-                                        .value(FieldValue.of(w))))
-                                .filter(f -> f.term(t -> t.field("stockByWarehouse.inStock")
-                                        .value(FieldValue.of(true))))))));
-            } else {
-                filters.filter(fb -> fb.range(r -> r.field("stock").gt(JsonData.of(0))));
-            }
-        }
-        BoolQuery combined = filters.build();
-        if (!combined.filter().isEmpty()) {
-            nb.withFilter(qb -> qb.bool(combined));
-        }
+        SearchParams params = new SearchParams(q, category, brand,
+                minPrice, maxPrice, inStock, warehouseId, attrMap);
+        nb.withQuery(qb -> {
+            SearchQueryBuilder.applyQuery(qb, params);
+            return qb;
+        });
+        SearchQueryBuilder.facetAggregations().forEach(nb::withAggregation);
 
         NativeQuery query = nb.build();
         if (hasCursor) {
@@ -141,10 +103,28 @@ public class ProductSearchService {
             hits = es.search(query, ProductDoc.class);
         } catch (NoSuchIndexException e) {
             // Index chưa có vì CDC chưa đẩy doc nào sang (vừa deploy / connector chưa chạy).
-            return new SearchPage(List.of(), 0, safePage, safeSize);
+            return new SearchPage(List.of(), 0, safePage, safeSize, com.demo.product.dto.Facets.empty());
         }
         List<ProductDoc> content = hits.stream().map(h -> h.getContent()).toList();
-        return new SearchPage(content, hits.getTotalHits(), safePage, safeSize);
+        return new SearchPage(content, hits.getTotalHits(), safePage, safeSize,
+                com.demo.product.dto.Facets.parse(unwrapAggs(hits)));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static java.util.Map<String, co.elastic.clients.elasticsearch._types.aggregations.Aggregate> unwrapAggs(
+            SearchHits<ProductDoc> hits) {
+        try {
+            if (hits.getAggregations() instanceof org.springframework.data.elasticsearch.client.elc.ElasticsearchAggregations ea) {
+                java.util.Map<String, co.elastic.clients.elasticsearch._types.aggregations.Aggregate> out =
+                        new java.util.LinkedHashMap<>();
+                ea.aggregationsAsMap().forEach((k, v) -> out.put(k, v.aggregation().getAggregate()));
+                return out;
+            }
+        } catch (Exception e) {
+            log.warn("[search] khong doc duoc aggs (facet rong): {}", e.getMessage());
+            // Không đọc được agg -> facet rỗng, không chặn search.
+        }
+        return java.util.Map.of();
     }
 
     /**

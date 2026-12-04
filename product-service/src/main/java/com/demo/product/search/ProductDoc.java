@@ -28,17 +28,17 @@ public class ProductDoc {
     @Field(type = FieldType.Keyword)
     private String pid;
 
-    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search"),
             otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
                     analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String name;
 
-    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search"),
             otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
                     analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String description;
 
-    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search")
     private String searchText;
 
     @Field(type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
@@ -46,6 +46,12 @@ public class ProductDoc {
 
     @Field(type = FieldType.Keyword)
     private String brand;
+
+    @Field(name = "brand_text", type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
+    private String brandText;
+
+    @Field(type = FieldType.Nested)
+    private java.util.List<java.util.Map<String, String>> attributes;
 
     @Field(type = FieldType.Double)
     private Double price;
@@ -83,6 +89,10 @@ public class ProductDoc {
     public void setNameNoaccent(String nameNoaccent) { this.nameNoaccent = nameNoaccent; }
     public String getBrand() { return brand; }
     public void setBrand(String brand) { this.brand = brand; }
+    public String getBrandText() { return brandText; }
+    public void setBrandText(String brandText) { this.brandText = brandText; }
+    public java.util.List<java.util.Map<String, String>> getAttributes() { return attributes; }
+    public void setAttributes(java.util.List<java.util.Map<String, String>> attributes) { this.attributes = attributes; }
     public Double getPrice() { return price; }
     public void setPrice(Double price) { this.price = price; }
     public String getCategory() { return category; }

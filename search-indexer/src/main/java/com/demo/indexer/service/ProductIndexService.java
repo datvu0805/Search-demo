@@ -8,6 +8,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import net.devh.boot.grpc.client.inject.GrpcClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 import org.springframework.stereotype.Service;
@@ -19,9 +20,9 @@ import java.time.temporal.ChronoUnit;
  * Nghiệp vụ đồng bộ CDC → Elasticsearch (READ-MODEL).
  * <p>
  * - Listener Kafka ({@code CdcConsumer}) chỉ parse event rồi delegate, không chứa nghiệp vụ.
- * - Ghi theo kiểu upsert + so sánh updatedAt để event cũ đến trễ không ghi đè event mới
- *   (Debezium key theo PK nên cùng productId luôn vào cùng partition = đúng thứ tự Kafka,
- *   guard updatedAt là lớp bảo vệ thêm cho lúc replay/snapshot).
+ * - Ghi atomic per-doc bằng scripted update + upsert + retry_on_conflict=3:
+ *   guard version chạy trong Painless nên 2 event đồng thời không mất update,
+ *   event cũ đến trễ không ghi đè event mới (last-write-wins khi cùng version).
  * - Chỉ case lành tính (doc chưa có / đã xóa) được bỏ qua; lỗi thật (ES sập, timeout)
  *   ném ra ngoài để error handler retry rồi đẩy DLQ — KHÔNG nuốt lỗi ở đây.
  */
@@ -29,16 +30,36 @@ import java.time.temporal.ChronoUnit;
 public class ProductIndexService {
 
     private static final Logger log = LoggerFactory.getLogger(ProductIndexService.class);
-    private static final IndexCoordinates PRODUCTS = IndexCoordinates.of("products");
+    /** Ghi qua alias ghi (do IndexInitializer trỏ sang index versioned mục tiêu). */
+    private static final IndexCoordinates PRODUCTS =
+            IndexCoordinates.of(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS);
 
     private final ElasticsearchOperations es;
+
+    /**
+     * Raw ES Java client cho scripted update (atomic per-doc, guard version
+     * trong Painless). Inject qua constructor cùng {@code ElasticsearchOperations}
+     * — cùng cách {@code IndexInitializer} nhận cả hai bean (fail-fast: thiếu
+     * bean nào Spring lỗi ngay lúc startup). Constructor 1-arg giữ lại cho
+     * tương thích test dựng tay (client null → {@code requireClient()} báo
+     * lỗi rõ thay vì NPE).
+     */
+    private final co.elastic.clients.elasticsearch.ElasticsearchClient client;
 
     /** gRPC sang inventory-service để enrich tồn kho khi doc ES chưa có (event inventory đến trễ). */
     @GrpcClient("inventory-service")
     private InventoryServiceGrpc.InventoryServiceBlockingStub stockClient;
 
     public ProductIndexService(ElasticsearchOperations es) {
+        this(es, null);
+    }
+
+    @Autowired
+    public ProductIndexService(
+            ElasticsearchOperations es,
+            co.elastic.clients.elasticsearch.ElasticsearchClient client) {
         this.es = es;
+        this.client = client;
     }
 
     /** Xử lý 1 event Debezium của bảng products (op = c/u/r/snapshot, d = delete). */
@@ -67,84 +88,96 @@ public class ProductIndexService {
 
         String id = after.path("id").asText();
         Instant eventTime = instantOf(after.path("updatedAt"));
-        long eventVersion = eventTime.toEpochMilli();
-
-        // Giữ stock hiện có: doc cũ còn thì lấy, chưa có thì hỏi inventory-service qua gRPC.
-        ProductDocument existing = null;
-        try {
-            existing = es.get(id, ProductDocument.class);
-        } catch (Exception e) {
-            if (!EsErrorClassifier.isNotFound(e)) {
-                throw e;
-            }
-            log.debug("[cdc] doc {} chua co tren ES", id);
-        }
-        if (existing != null && existing.getUpdatedAt() != null
-                && eventTime.isBefore(existing.getUpdatedAt())) {
-            log.info("[cdc] bo qua event product cu cho id={}", id);
-            return;
-        }
-        // Version guard kiểu e-commerce: replay/out-of-order không ghi đè version mới hơn.
-        if (existing != null && existing.getProductVersion() != null
-                && existing.getProductVersion() > eventVersion) {
-            log.info("[cdc] bo qua event product version cu cho id={}", id);
-            return;
-        }
-        Integer stock = existing != null ? existing.getStock() : null;
-        java.util.List<java.util.Map<String, Object>> entries =
-                existing != null ? existing.getStockByWarehouse() : null;
-        if (stock == null || entries == null) {
-            // Enrich tồn kho qua REST inventory-service để snapshot cũng đủ
-            // nested ngay từ đầu (không phụ thuộc thứ tự event product/inventory).
-            StockRow row = fetchInventoryRow(id);
-            if (row != null) {
-                if (entries == null) {
-                    java.util.Map<String, Object> e = new java.util.LinkedHashMap<>();
-                    e.put("warehouseId", row.warehouseId() != null ? row.warehouseId() : "kho-chinh");
-                    e.put("qty", row.quantity());
-                    e.put("inStock", row.quantity() > 0);
-                    entries = java.util.List.of(e);
-                }
-                if (stock == null) {
-                    stock = row.quantity();
-                }
-            }
-        }
-        if (stock == null) {
-            stock = fetchStock(id);
-        }
+        // Version guard theo thời điểm Debezium bắt event (dùng chung helper với
+        // nhánh inventory): guard chạy TRONG Painless script (so params.pv với
+        // ctx._source.productVersion) nên 2 event đồng thời không mất update,
+        // replay/out-of-order không ghi đè bản mới hơn.
+        long eventVersion = tsMsOf(payload, after);
 
         String name = after.path("name").asText("");
         String description = after.path("description").asText("");
-        ProductDocument doc = new ProductDocument();
-        doc.setId(id);
-        doc.setPid(id);
-        doc.setName(name);
-        doc.setDescription(description);
-        doc.setSearchText(joinNonBlank(name, description));
-        doc.setNameNoaccent(stripAccents(name));
-        doc.setBrand(nullableText(after, "brand"));
-        doc.setPrice(after.path("price").asDouble(0));
-        doc.setCategory(after.path("category").asText(null));
-        doc.setStock(stock);
-        doc.setStockByWarehouse(entries);
-        doc.setProductVersion(eventVersion);
-        if (existing != null) {
-            doc.setStockVersion(existing.getStockVersion());
-        }
-        doc.setUpdatedAt(eventTime);
+        java.util.Map<String, Object> params = EsUpdateScripts.productParams(
+                name,
+                description,
+                joinNonBlank(name, description),
+                stripAccents(name),
+                nullableText(after, "brand"),
+                nullableText(after, "brand"),
+                parseAttributes(after),
+                after.path("price").asDouble(0),
+                after.path("category").asText(null),
+                eventVersion,
+                eventTime);
 
-        es.save(doc);
+        // Upsert = doc đầy đủ cho lần update đầu (doc chưa có): enrich tồn kho
+        // qua REST/gRPC như cũ để snapshot cũng đủ nested ngay từ đầu.
+        ProductDocument upsert = new ProductDocument();
+        upsert.setId(id);
+        upsert.setPid(id);
+        upsert.setName(name);
+        upsert.setDescription(description);
+        upsert.setSearchText(joinNonBlank(name, description));
+        upsert.setNameNoaccent(stripAccents(name));
+        upsert.setBrand(nullableText(after, "brand"));
+        upsert.setBrandText(nullableText(after, "brand"));
+        upsert.setAttributes(parseAttributes(after));
+        upsert.setPrice(after.path("price").asDouble(0));
+        upsert.setCategory(after.path("category").asText(null));
+        // Enrich chi nuoi upsert (upsert chi dung khi doc chua co — script bo
+        // qua upsert tren doc da ton tai): loi enrich suy bien ve stock-null,
+        // KHONG chan scripted update; inventory event den sau se patch sau.
+        try {
+            StockRow row = fetchInventoryRow(id);
+            if (row != null) {
+                java.util.Map<String, Object> e = new java.util.LinkedHashMap<>();
+                e.put("warehouseId", row.warehouseId() != null ? row.warehouseId() : "kho-chinh");
+                e.put("qty", row.quantity());
+                e.put("inStock", row.quantity() > 0);
+                upsert.setStockByWarehouse(java.util.List.of(e));
+                upsert.setStock(row.quantity());
+            } else {
+                upsert.setStock(fetchStock(id));
+            }
+        } catch (Exception e) {
+            log.info("[cdc] enrich ton kho cho upsert {} that bai, de stock null: {}",
+                    id, e.getMessage());
+        }
+        upsert.setProductVersion(eventVersion);
+        upsert.setUpdatedAt(eventTime);
+
+        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
+        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
+        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
+        // ngoai pham vi thay doi nay.
+        co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
+                new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
+                        .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
+                        .id(id)
+                        .script(EsUpdateScripts.productScript(params))
+                        .upsert(upsert)
+                        .retryOnConflict(3)
+                        .build();
+        try {
+            requireClient().update(req, ProductDocument.class);
+        } catch (Exception e) {
+            if (EsErrorClassifier.isNotFound(e)) {
+                // Hiếm (update kèm upsert không 404 khi index còn) — index doc đầy đủ.
+                es.save(upsert, PRODUCTS);
+            } else {
+                throw e;
+            }
+        }
     }
 
     /**
      * Xử lý 1 event Debezium của bảng inventory: gộp tồn theo kho vào document ES.
      * <p>
-     * - Read-modify-write (kiểu e-commerce): đọc doc hiện có, thay entry của kho này,
-     *   giữ nguyên entry các kho khác, tổng stock = tổng qty.
-     * - Doc chưa có (event inventory đến trước product, hoặc product đã bị xóa)
-     *   thì bỏ qua — product event đến sau sẽ enrich tổng qua gRPC, inventory
-     *   event tiếp theo sẽ dựng entry kho.
+     * - Scripted update (atomic per-doc, kiểu e-commerce): script Painless thay
+     *   entry của kho này, giữ nguyên entry các kho khác, tổng stock = tổng qty.
+     *   Guard version chạy trong script nên không cần {@code es.get} trước.
+     * - Doc chưa có (event inventory đến trước product) thì upsert dựng stub
+     *   stock; product event đến sau sẽ điền nhóm product-fields (script product
+     *   không chạm nhóm stock và ngược lại).
      */
     public void applyInventoryEvent(JsonNode payload) throws Exception {
         String op = payload.path("op").asText("");
@@ -167,53 +200,95 @@ public class ProductIndexService {
             warehouseId = warehouseOf(after);
         }
 
-        ProductDocument existing;
-        try {
-            existing = es.get(productId, ProductDocument.class);
-        } catch (Exception e) {
-            if (EsErrorClassifier.isNotFound(e)) {
-                log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau)", productId);
-                return;
-            }
-            throw e;
-        }
-        if (existing == null) {
-            log.info("[cdc] patch stock cho {} that bai (doc chua co, se duoc enrich sau)", productId);
-            return;
-        }
+        // Version = thời điểm Debezium bắt event (ts_ms), KHÔNG phải now():
+        // now() làm event cũ (replay/out-of-order) ghi đè stock mới.
+        // Cùng-ms (2 update liên tiếp) thì arrival sau thắng; event cũ hơn luôn skip.
+        long eventVersion = tsMsOf(payload, after);
+        java.util.Map<String, Object> params = EsUpdateScripts.stockParams(
+                warehouseId, qty, eventVersion, Instant.ofEpochMilli(eventVersion));
 
-        long nowVersion = Instant.now().truncatedTo(ChronoUnit.MILLIS).toEpochMilli();
-        if (existing.getStockVersion() != null && existing.getStockVersion() > nowVersion) {
-            log.info("[cdc] bo qua event inventory cu cho id={}", productId);
-            return;
-        }
-
-        java.util.List<java.util.Map<String, Object>> entries = new java.util.ArrayList<>();
-        if (existing.getStockByWarehouse() != null) {
-            for (java.util.Map<String, Object> e : existing.getStockByWarehouse()) {
-                if (e != null && !warehouseId.equals(String.valueOf(e.get("warehouseId")))) {
-                    entries.add(new java.util.LinkedHashMap<>(e));
-                }
-            }
-        }
+        // Upsert stub cho lần update đầu (doc chưa có): entry kho này + tổng.
+        ProductDocument upsert = new ProductDocument();
+        upsert.setId(productId);
+        upsert.setPid(productId);
         java.util.Map<String, Object> entry = new java.util.LinkedHashMap<>();
         entry.put("warehouseId", warehouseId);
         entry.put("qty", qty);
         entry.put("inStock", qty > 0);
-        entries.add(entry);
+        upsert.setStockByWarehouse(java.util.List.of(entry));
+        upsert.setStock(qty);
+        upsert.setStockVersion(eventVersion);
+        upsert.setUpdatedAt(Instant.ofEpochMilli(eventVersion));
 
-        int total = 0;
-        for (java.util.Map<String, Object> e : entries) {
-            Object q = e.get("qty");
-            if (q instanceof Number n) {
-                total += n.intValue();
+        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
+        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
+        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
+        // ngoai pham vi thay doi nay.
+        co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
+                new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
+                        .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
+                        .id(productId)
+                        .script(stockScript(params))
+                        .upsert(upsert)
+                        .retryOnConflict(3)
+                        .build();
+        try {
+            requireClient().update(req, ProductDocument.class);
+        } catch (Exception e) {
+            if (EsErrorClassifier.isNotFound(e)) {
+                es.save(upsert, PRODUCTS);
+            } else {
+                throw e;
             }
         }
-        existing.setStock(total);
-        existing.setStockByWarehouse(entries);
-        existing.setStockVersion(nowVersion);
-        existing.setUpdatedAt(Instant.now().truncatedTo(ChronoUnit.MILLIS));
-        es.save(existing);
+    }
+
+    /** Fail loud thay vì NPE nếu ai đó dựng service mà quên inject raw client. */
+    private co.elastic.clients.elasticsearch.ElasticsearchClient requireClient() {
+        if (client == null) {
+            throw new IllegalStateException(
+                    "[cdc] ElasticsearchClient chua duoc inject (thieu bean ElasticsearchClient cho constructor 2-arg)");
+        }
+        return client;
+    }
+
+    /**
+     * Script stock kèm params. {@code EsUpdateScripts.stockScript()} (Task 1) chỉ
+     * giữ source + lang dùng chung; params từng event gắn riêng ở đây vì mỗi
+     * update có warehouseId/qty/version khác nhau.
+     */
+    private static co.elastic.clients.elasticsearch._types.Script stockScript(
+            java.util.Map<String, Object> params) {
+        co.elastic.clients.elasticsearch._types.InlineScript base =
+                EsUpdateScripts.stockScript().inline();
+        java.util.Map<String, co.elastic.clients.json.JsonData> jsonParams =
+                new java.util.LinkedHashMap<>();
+        params.forEach((k, v) -> jsonParams.put(k,
+                v == null ? co.elastic.clients.json.JsonData.of(jakarta.json.JsonValue.NULL)
+                        : co.elastic.clients.json.JsonData.of(v)));
+        return co.elastic.clients.elasticsearch._types.Script.of(b -> b.inline(
+                i -> i.lang(base.lang()).source(base.source()).params(jsonParams)));
+    }
+
+    /**
+     * Thời điểm event CDC (millis): payload.ts_ms, fallback source.ts_ms,
+     * fallback thời điểm row, cuối cùng now. Dùng chung cho cả 2 nhánh
+     * product/inventory để replay/out-of-order không ghi đè bản mới hơn.
+     */
+    private static long tsMsOf(JsonNode payload, JsonNode after) {
+        if (payload != null) {
+            if (payload.has("ts_ms") && payload.path("ts_ms").isNumber()) {
+                return payload.path("ts_ms").asLong();
+            }
+            JsonNode source = payload.path("source");
+            if (source.has("ts_ms") && source.path("ts_ms").isNumber()) {
+                return source.path("ts_ms").asLong();
+            }
+        }
+        if (after != null && after.has("updatedAt") && after.path("updatedAt").isNumber()) {
+            return after.path("updatedAt").asLong();
+        }
+        return Instant.now().truncatedTo(ChronoUnit.MILLIS).toEpochMilli();
     }
 
     /** warehouse_id từ event CDC, thiếu/null thì về kho mặc định. */
@@ -277,6 +352,47 @@ public class ProductIndexService {
         if (node == null || !node.has(field) || node.path(field).isNull()) return null;
         String v = node.path(field).asText("");
         return v.isBlank() ? null : v;
+    }
+
+    /**
+     * Parse cột attributes (TEXT JSON map {"size":"M","color":"do"}) thành
+     * nested [{name,value}]. Lỗi parse/mất cột → rỗng + warn, không chặn sync.
+     */
+    private static java.util.List<java.util.Map<String, String>> parseAttributes(JsonNode after) {
+        if (after == null || !after.has("attributes") || after.path("attributes").isNull()) {
+            return java.util.List.of();
+        }
+        try {
+            com.fasterxml.jackson.databind.JsonNode n = after.path("attributes");
+            java.util.Map<String, String> map;
+            if (n.isTextual()) {
+                String raw = n.asText().strip();
+                if (raw.isEmpty()) {
+                    return java.util.List.of();
+                }
+                map = JSON.readValue(raw, new com.fasterxml.jackson.core.type.TypeReference<>() {
+                });
+            } else if (n.isObject()) {
+                map = JSON.convertValue(n, new com.fasterxml.jackson.core.type.TypeReference<>() {
+                });
+            } else {
+                return java.util.List.of();
+            }
+            java.util.List<java.util.Map<String, String>> out = new java.util.ArrayList<>(map.size());
+            for (var e : map.entrySet()) {
+                if (e.getKey() == null || e.getValue() == null) {
+                    continue;
+                }
+                java.util.Map<String, String> entry = new java.util.LinkedHashMap<>();
+                entry.put("name", e.getKey());
+                entry.put("value", e.getValue());
+                out.add(entry);
+            }
+            return out;
+        } catch (Exception ex) {
+            log.warn("[cdc] parse attributes that bai, bo qua: {}", ex.getMessage());
+            return java.util.List.of();
+        }
     }
 
     /** Hỏi tồn kho hiện tại qua gRPC; lỗi thì trả null để event inventory patch sau. */

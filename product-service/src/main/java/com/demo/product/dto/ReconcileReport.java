@@ -11,5 +11,13 @@ public record ReconcileReport(
         long esTotal,
         long gap,
         int checked,
-        List<String> mismatchedProductIds) {
+        List<String> mismatchedProductIds,
+        List<FieldMismatch> details) {
+
+    /**
+     * Chi tiết field lệch của một product (kiểu e-commerce mismatch breakdown).
+     * Thêm cộng tương thích: JSON chỉ thêm field {@code details}, FE cũ vẫn parse được.
+     */
+    public record FieldMismatch(String productId, List<String> fields) {
+    }
 }

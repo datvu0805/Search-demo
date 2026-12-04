@@ -1,0 +1,12 @@
+[
+  {"q": "tai nghe sony xm5", "expectModel": "xm5", "note": "model token latin+digit, xung quanh co dau"},
+  {"q": "wh-1000xm5", "expectModel": "xm5", "expectPhrase": "wh-1000xm5", "note": "quyet theo regex [a-z]+\\d+[a-z0-9-]* (ci): chuoi chi tach duoc token 'xm5' ('wh-' dung truoc so nen khong khop), model-exact danh tren 'xm5', ca chuoi giu lai nho phrase name ^6/searchText ^3 + fuzz"},
+  {"q": "Sony WH-1000XM5", "expectModel": "xm5", "expectPhrase": "Sony WH-1000XM5", "note": "regex case-insensitive, token lowercase"},
+  {"q": "cà phê trung nguyên", "expectPhrase": "cà phê trung nguyên", "note": "tieng Viet co dau"},
+  {"q": "ca phe trung nguyen", "expectPhrase": "ca phe trung nguyen", "note": "tieng Viet khong dau"},
+  {"q": "iphnoe 15", "expectPhrase": "iphnoe 15", "note": "go sai 1 ky tu — precision clause fuzz AUTO lo, phrase giu thu tu go"},
+  {"q": "samsnug galxy", "expectPhrase": "samsnug galxy", "note": "go sai 2 ky tu — fuzz AUTO lo"},
+  {"q": "iphone ip15promax", "expectModel": "ip15promax", "note": "model token dai chu+so+chu"},
+  {"q": "SP-12", "expectPid": "12", "note": "ma san pham dang SP-<so>"},
+  {"q": "5", "expectPid": "5", "note": "ma san pham so tran"}
+]

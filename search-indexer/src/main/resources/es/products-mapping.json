@@ -4,7 +4,7 @@
     "name": {
       "type": "text",
       "analyzer": "vi_fold",
-      "search_analyzer": "vi_fold",
+      "search_analyzer": "vi_search",
       "fields": {
         "standard": {
           "type": "text",
@@ -16,7 +16,7 @@
     "description": {
       "type": "text",
       "analyzer": "vi_fold",
-      "search_analyzer": "vi_fold",
+      "search_analyzer": "vi_search",
       "fields": {
         "standard": {
           "type": "text",
@@ -28,7 +28,7 @@
     "searchText": {
       "type": "text",
       "analyzer": "vi_fold",
-      "search_analyzer": "vi_fold"
+      "search_analyzer": "vi_search"
     },
     "nameNoaccent": {
       "type": "text",
@@ -36,6 +36,18 @@
       "search_analyzer": "vi_standard_fold"
     },
     "brand": { "type": "keyword" },
+    "brand_text": {
+      "type": "text",
+      "analyzer": "vi_standard_fold",
+      "search_analyzer": "vi_standard_fold"
+    },
+    "attributes": {
+      "type": "nested",
+      "properties": {
+        "name": { "type": "keyword" },
+        "value": { "type": "keyword" }
+      }
+    },
     "price": { "type": "double" },
     "category": { "type": "keyword" },
     "stock": { "type": "integer" },

@@ -31,4 +31,13 @@ public class DlqController {
             @RequestParam(value = "max", defaultValue = "100") int max) {
         return service.replay(Math.min(Math.max(max, 1), 1000));
     }
+
+    /**
+     * Lag consumer của group search-indexer trên 2 topic CDC + tồn đọng DLQ.
+     * product-service /api/health/sync-status gọi sang để gộp vào SyncStatus.
+     */
+    @GetMapping("/lag")
+    public DlqService.LagReport lag() {
+        return service.lag();
+    }
 }

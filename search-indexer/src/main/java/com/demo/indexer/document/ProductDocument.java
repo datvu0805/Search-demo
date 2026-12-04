@@ -21,7 +21,7 @@ import java.time.Instant;
  *   {@code productVersion}/{@code stockVersion} (guard chống event cũ
  *   ghi đè khi replay 2 nguồn product/inventory độc lập).
  */
-@Document(indexName = "products")
+@Document(indexName = "products-v2")
 public class ProductDocument {
 
     /** Dùng chung id với Postgres để upsert dễ dàng. */
@@ -40,19 +40,19 @@ public class ProductDocument {
      * Tên: search full-text tiếng Việt (CocCoc tokenizer, khớp từ gộp) +
      * sub-field `standard` tách từ thường (khớp từng từ đơn, gõ không dấu vẫn ra).
      */
-    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search"),
             otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
                     analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String name;
 
     /** Mô tả: tương tự name (gộp + từng từ). */
-    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold"),
+    @MultiField(mainField = @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search"),
             otherFields = {@InnerField(suffix = "standard", type = FieldType.Text,
                     analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")})
     private String description;
 
     /** Gộp name + description: tăng recall kiểu e-commerce (searchText). */
-    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_fold")
+    @Field(type = FieldType.Text, analyzer = "vi_fold", searchAnalyzer = "vi_search")
     private String searchText;
 
     /** Bản tên bỏ dấu (dự phòng khi query không dấu). */
@@ -62,6 +62,14 @@ public class ProductDocument {
     /** Thương hiệu: filter exact-match. */
     @Field(type = FieldType.Keyword)
     private String brand;
+
+    /** Thương hiệu dạng text để tính điểm brand (query match brand_text^2). */
+    @Field(name = "brand_text", type = FieldType.Text, analyzer = "vi_standard_fold", searchAnalyzer = "vi_standard_fold")
+    private String brandText;
+
+    /** Biến thể size/color (nested name/value), parse từ cột attributes JSON của Postgres. */
+    @Field(type = FieldType.Nested)
+    private java.util.List<java.util.Map<String, String>> attributes;
 
     /** Giá: filter khoảng giá + sort. */
     @Field(type = FieldType.Double)
@@ -109,6 +117,10 @@ public class ProductDocument {
     public void setNameNoaccent(String nameNoaccent) { this.nameNoaccent = nameNoaccent; }
     public String getBrand() { return brand; }
     public void setBrand(String brand) { this.brand = brand; }
+    public String getBrandText() { return brandText; }
+    public void setBrandText(String brandText) { this.brandText = brandText; }
+    public java.util.List<java.util.Map<String, String>> getAttributes() { return attributes; }
+    public void setAttributes(java.util.List<java.util.Map<String, String>> attributes) { this.attributes = attributes; }
     public Double getPrice() { return price; }
     public void setPrice(Double price) { this.price = price; }
     public String getCategory() { return category; }

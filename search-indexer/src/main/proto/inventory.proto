@@ -11,6 +11,8 @@ option java_outer_classname = "InventoryProto";
 service InventoryService {
   // Lấy tồn kho của 1 sản phẩm.
   rpc GetStock (GetStockRequest) returns (StockResponse);
+  // Lấy tồn kho nhiều sản phẩm 1 lần (backfill DB → ES batch theo 100 id).
+  rpc GetStocks (GetStocksRequest) returns (GetStocksResponse);
 }
 
 // Request: cần tồn kho của sản phẩm nào.
@@ -22,4 +24,21 @@ message GetStockRequest {
 message StockResponse {
   int64 product_id = 1;
   int32 quantity = 2;
+}
+
+// Request bulk: danh sách product cần tồn kho (client batch 100 id/lần).
+message GetStocksRequest {
+  repeated int64 product_ids = 1;
+}
+
+// Response bulk: 1 entry cho mỗi product_id đã hỏi (thiếu hàng → quantity 0).
+message GetStocksResponse {
+  repeated StockEntry entries = 1;
+}
+
+// 1 dòng tồn kho: đủ warehouse_id cho nested stockByWarehouse trên ES.
+message StockEntry {
+  int64 product_id = 1;
+  int32 quantity = 2;
+  string warehouse_id = 3; // rỗng khi chưa từng nhập kho (client dùng kho mặc định)
 }

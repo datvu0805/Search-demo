@@ -3,11 +3,11 @@ package com.demo.product.service;
 import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.SortOrder;
-import co.elastic.clients.elasticsearch._types.query_dsl.Operator;
-import co.elastic.clients.elasticsearch._types.query_dsl.TextQueryType;
 import co.elastic.clients.elasticsearch.core.search.Hit;
 import com.demo.product.dto.CursorPage;
 import com.demo.product.search.ProductDoc;
+import com.demo.product.search.SearchParams;
+import com.demo.product.search.SearchQueryBuilder;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -56,9 +56,17 @@ public class CursorSearchService {
     public CursorPage search(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
                              Boolean inStock, String warehouseId,
+                             String attrs,
                              String sort, int size, String cursor) {
         int safeSize = Math.min(Math.max(size, 1), MAX_SIZE);
-        String queryHash = queryHash(q, category, brand, minPrice, maxPrice, inStock, warehouseId, sort);
+        java.util.Map<String, String> attrMap;
+        try {
+            attrMap = com.demo.product.dto.Facets.parseAttrs(attrs);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        final java.util.Map<String, String> attrFinal = attrMap;
+        String queryHash = queryHash(q, category, brand, minPrice, maxPrice, inStock, warehouseId, attrs, sort);
 
         String pitId;
         List<FieldValue> after = null;
@@ -78,19 +86,22 @@ public class CursorSearchService {
         final List<FieldValue> searchAfter = after;
 
         List<Hit<Map>> hits;
+        com.demo.product.dto.Facets facets;
         try {
             var resp = client.search(s -> {
                 var b = s.pit(p -> p.id(pit).keepAlive(k -> k.time(KEEP_ALIVE)))
                         .query(qb -> buildQuery(qb, q, category, brand,
-                                minPrice, maxPrice, inStock, warehouseId))
+                                minPrice, maxPrice, inStock, warehouseId, attrFinal))
                         .size(safeSize + 1);
                 applySort(b, sort, q);
+                addFacetAggs(b);
                 if (searchAfter != null) {
                     b.searchAfter(searchAfter);
                 }
                 return b;
             }, Map.class);
             hits = resp.hits().hits();
+            facets = com.demo.product.dto.Facets.parse(resp.aggregations());
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
@@ -112,7 +123,7 @@ public class CursorSearchService {
         } else {
             closeQuietly(pit);
         }
-        return new CursorPage(items, nextCursor, hasMore);
+        return new CursorPage(items, nextCursor, hasMore, facets);
     }
 
     // ===== Query DSL (cùng shape với ProductSearchService) =====
@@ -123,69 +134,18 @@ public class CursorSearchService {
                     co.elastic.clients.elasticsearch._types.query_dsl.Query.Builder qb,
                     String q, String category, String brand,
                     BigDecimal minPrice, BigDecimal maxPrice,
-                    Boolean inStock, String warehouseId) {
-        if (q == null || q.isBlank()) {
-            var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
-                    .filter(f -> f.matchAll(m -> m));
-            addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
-            return qb.bool(bool.build());
-        }
-        String keyword = q.strip();
-        var bool = new co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder()
-                .must(m -> m.multiMatch(mm -> mm
-                        .fields("name^3", "searchText", "nameNoaccent^2",
-                                "name.standard", "description", "description.standard")
-                        .query(keyword)
-                        .fuzziness("AUTO")
-                        .operator(Operator.And)
-                        .type(TextQueryType.BestFields)));
-        addFilters(bool, category, brand, minPrice, maxPrice, inStock, warehouseId);
-        return qb.bool(bool.build());
+                    Boolean inStock, String warehouseId,
+                    java.util.Map<String, String> attrMap) {
+        SearchParams params = new SearchParams(q, category, brand,
+                minPrice, maxPrice, inStock, warehouseId, attrMap);
+        SearchQueryBuilder.applyQuery(qb, params);
+        return qb;
     }
 
-    private static void addFilters(
-            co.elastic.clients.elasticsearch._types.query_dsl.BoolQuery.Builder bool,
-            String category, String brand,
-            BigDecimal minPrice, BigDecimal maxPrice,
-            Boolean inStock, String warehouseId) {
-        if (category != null && !category.isBlank()) {
-            String c = category.strip();
-            bool.filter(f -> f.term(t -> t.field("category").value(FieldValue.of(c))));
-        }
-        if (brand != null && !brand.isBlank()) {
-            String b = brand.strip();
-            bool.filter(f -> f.term(t -> t.field("brand").value(FieldValue.of(b))));
-        }
-        if (minPrice != null || maxPrice != null) {
-            bool.filter(f -> f.range(r -> {
-                var rb = r.field("price");
-                if (minPrice != null) {
-                    rb.gte(co.elastic.clients.json.JsonData.of(minPrice.doubleValue()));
-                }
-                if (maxPrice != null) {
-                    rb.lte(co.elastic.clients.json.JsonData.of(maxPrice.doubleValue()));
-                }
-                return rb;
-            }));
-        }
-        if (Boolean.TRUE.equals(inStock)) {
-            if (warehouseId != null && !warehouseId.isBlank()) {
-                String w = warehouseId.strip();
-                bool.filter(f -> f.nested(n -> n.path("stockByWarehouse")
-                        .query(nq -> nq.bool(nb -> nb
-                                .filter(ff -> ff.term(t -> t.field("stockByWarehouse.warehouseId")
-                                        .value(FieldValue.of(w))))
-                                .filter(ff -> ff.term(t -> t.field("stockByWarehouse.inStock")
-                                        .value(FieldValue.of(true))))))));
-            } else {
-                bool.filter(f -> f.range(r -> r.field("stock")
-                        .gt(co.elastic.clients.json.JsonData.of(0))));
-            }
-        } else if (warehouseId != null && !warehouseId.isBlank()) {
-            // Có chọn kho nhưng không lọc còn hàng: vẫn giới hạn trong kho đó thì
-            // ý nghĩa mờ — bỏ qua warehouseId để tránh trả rỗng khó hiểu.
-            log.debug("bo qua warehouseId vi inStock=false");
-        }
+    /** Terms facet brand/category + nested attributes, cùng shape ProductSearchService. */
+    private static void addFacetAggs(
+            co.elastic.clients.elasticsearch.core.SearchRequest.Builder b) {
+        SearchQueryBuilder.facetAggregations().forEach(b::aggregations);
     }
 
     private static void applySort(
@@ -314,12 +274,12 @@ public class CursorSearchService {
 
     private String queryHash(String q, String category, String brand,
                              BigDecimal minPrice, BigDecimal maxPrice,
-                             Boolean inStock, String warehouseId, String sort) {
+                             Boolean inStock, String warehouseId, String attrs, String sort) {
         String canonical = String.join("|",
                 norm(q), norm(category), norm(brand),
                 minPrice == null ? "" : minPrice.toPlainString(),
                 maxPrice == null ? "" : maxPrice.toPlainString(),
-                String.valueOf(inStock), norm(warehouseId), norm(sort));
+                String.valueOf(inStock), norm(warehouseId), norm(attrs), norm(sort));
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
             byte[] digest = md.digest(canonical.getBytes(StandardCharsets.UTF_8));

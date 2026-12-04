@@ -27,9 +27,13 @@ inventory:
     host: ${INVENTORY_GRPC_HOST:localhost}
     port: 9090
 
-# Kênh gRPC client sang inventory-service (dùng enrich tồn kho trong CdcConsumer).
+# Kênh gRPC client sang inventory-service (dùng enrich tồn kho trong CdcConsumer)
+# + product-service (dùng streaming backfill Task 3: inventory 9090, product 9091).
 grpc:
   client:
     inventory-service:
       address: static://${INVENTORY_GRPC_HOST:localhost}:9090
+      negotiation-type: plaintext
+    product-service:
+      address: static://${PRODUCT_GRPC_HOST:localhost}:9091
       negotiation-type: plaintext

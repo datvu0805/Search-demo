@@ -45,6 +45,26 @@
             <groupId>com.fasterxml.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
         </dependency>
+        <!-- Unit test (JUnit 5 + AssertJ + Mockito) -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Live Painless validation (EsUpdateScriptsContainerTest): Testcontainers
+             chạy ES 8.7.0 (đúng image Dockerfile elasticsearch/, đã pin version) -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers</artifactId>
+            <version>1.21.3</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>elasticsearch</artifactId>
+            <version>1.21.3</version>
+            <scope>test</scope>
+        </dependency>
         <!-- gRPC client để enrich tồn kho từ inventory-service -->
         <dependency>
             <groupId>net.devh</groupId>

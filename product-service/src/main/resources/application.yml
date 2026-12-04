@@ -19,3 +19,8 @@ inventory:
   grpc:
     host: ${INVENTORY_GRPC_HOST:localhost}
     port: 9090
+
+# Cổng gRPC server cho streaming backfill (9091 để không trùng inventory-service 9090 khi deploy chung host)
+grpc:
+  server:
+    port: 9091
