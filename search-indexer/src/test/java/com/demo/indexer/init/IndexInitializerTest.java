@@ -40,6 +40,19 @@ class IndexInitializerTest {
     }
 
     @Test
+    void indexNameFor_normalizesVPrefix() {
+        assertThat(IndexInitializer.indexNameFor("v3")).isEqualTo("products-v3");
+        assertThat(IndexInitializer.indexNameFor("3")).isEqualTo("products-v3");
+    }
+
+    @Test
+    void mappingResourceFor_prefersVersionedFileFallsBackToLegacy() {
+        assertThat(IndexInitializer.mappingResourceFor("3")).isEqualTo("es/products-mapping-v3.json");
+        assertThat(IndexInitializer.mappingResourceFor("v3")).isEqualTo("es/products-mapping-v3.json");
+        assertThat(IndexInitializer.mappingResourceFor("2")).isEqualTo("es/products-mapping.json");
+    }
+
+    @Test
     void indexNameFor_buildsVersionedName() {
         assertThat(IndexInitializer.indexNameFor("2")).isEqualTo("products-v2");
         assertThat(IndexInitializer.indexNameFor("3")).isEqualTo("products-v3");

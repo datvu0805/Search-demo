@@ -67,14 +67,36 @@ public class ProductIndexService {
         String op = payload.path("op").asText("");
         JsonNode after = payload.path("after");
         if ("d".equals(op)) {
-            // Xóa: lấy id từ "before" vì "after" đã null.
+            // Soft-delete: scripted update set tombstone deleted_at (thay cho
+            // es.delete cũ) — event cũ đến sau delete không dựng lại doc,
+            // event product mới hơn được resurrect (guard trong Painless).
+            // Version = ts_ms (helper chung), upsert mang deleted_at để doc
+            // chưa tồn tại vẫn có tombstone. Tombstone không cần enrich tồn
+            // kho; retryOnConflict(3) như mọi write khác.
             String id = payload.path("before").path("id").asText(null);
             if (id != null) {
+                long deleteVersion = tsMsOf(payload, payload.path("before"));
+                java.util.Map<String, Object> params = EsUpdateScripts.deleteParams(
+                        deleteVersion, Instant.ofEpochMilli(deleteVersion));
+                ProductDocument upsert = new ProductDocument();
+                upsert.setId(id);
+                upsert.setPid(id);
+                upsert.setDeletedAt(Instant.ofEpochMilli(deleteVersion));
+                upsert.setProductVersion(deleteVersion);
+                upsert.setUpdatedAt(Instant.ofEpochMilli(deleteVersion));
+                co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
+                        new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
+                                .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
+                                .id(id)
+                                .script(EsUpdateScripts.deleteScript(params))
+                                .upsert(upsert)
+                                .retryOnConflict(3)
+                                .build();
                 try {
-                    es.delete(id, PRODUCTS);
+                    requireClient().update(req, ProductDocument.class);
                 } catch (Exception e) {
                     if (EsErrorClassifier.isNotFound(e)) {
-                        log.info("[cdc] doc {} da khong ton tai, bo qua delete", id);
+                        es.save(upsert, PRODUCTS);
                     } else {
                         throw e;
                     }
@@ -145,10 +167,9 @@ public class ProductIndexService {
         upsert.setProductVersion(eventVersion);
         upsert.setUpdatedAt(eventTime);
 
-        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
-        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
-        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
-        // ngoai pham vi thay doi nay.
+        // NOTE (soft-delete): event cũ đến sau delete (stale post-delete) bị
+        // guard Painless chặn (deleted_at != null && pv <= deleted_at) nên
+        // không hồi sinh doc; chỉ event mới hơn (tái tạo thật) mới resurrect.
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
                         .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
@@ -220,10 +241,9 @@ public class ProductIndexService {
         upsert.setStockVersion(eventVersion);
         upsert.setUpdatedAt(Instant.ofEpochMilli(eventVersion));
 
-        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
-        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
-        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
-        // ngoai pham vi thay doi nay.
+        // NOTE (soft-delete): event inventory trên doc đã xóa bị guard Painless
+        // chặn (kể cả event mới) nên không hồi sinh doc; chỉ product event mới
+        // hơn mới resurrect, tồn kho theo sau qua event inventory tiếp theo.
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
                         .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)

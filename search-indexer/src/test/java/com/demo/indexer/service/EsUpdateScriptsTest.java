@@ -15,6 +15,50 @@ import static org.assertj.core.api.Assertions.assertThat;
 class EsUpdateScriptsTest {
 
     @Test
+    void productScript_skipsWhenStaleAfterDelete() {
+        assertThat(EsUpdateScripts.PRODUCT_SOURCE).contains("deleted_at");
+    }
+
+    @Test
+    void productScript_resurrectsWhenNewerAfterDelete() {
+        // Guard 2 nhánh: stale (pv <= deleted_at, cả dạng millis lẫn ISO string
+        // do upsert SDE ghi) thì skip; mới hơn thì apply + clear deleted_at.
+        assertThat(EsUpdateScripts.PRODUCT_SOURCE).contains("params.pvIso");
+        assertThat(EsUpdateScripts.PRODUCT_SOURCE).contains("remove('deleted_at')");
+    }
+
+    @Test
+    void deleteScript_setsTombstoneGuardedByProductVersion() {
+        assertThat(EsUpdateScripts.DELETE_SOURCE).contains("deleted_at");
+        assertThat(EsUpdateScripts.DELETE_SOURCE).contains("productVersion");
+        assertThat(EsUpdateScripts.DELETE_SOURCE).contains("params.pv");
+    }
+
+    @Test
+    void stockScript_skipsWhenDeleted() {
+        assertThat(EsUpdateScripts.STOCK_SOURCE).contains("deleted_at");
+    }
+
+    @Test
+    void deleteParams_buildsAllKeys() {
+        Map<String, Object> p = EsUpdateScripts.deleteParams(
+                1700000005000L, Instant.ofEpochMilli(1700000005000L));
+        assertThat(p).containsEntry("pv", 1700000005000L);
+        assertThat(p).containsEntry("updatedAt", 1700000005000L);
+    }
+
+    @Test
+    void productParams_includesIsoFormOfPvForStringTombstoneCompare() {
+        Map<String, Object> p = EsUpdateScripts.productParams(
+                "Ten", "Mo ta", "s", "n", null, null,
+                List.of(), 0.0, null, 1700000000000L,
+                Instant.ofEpochMilli(1700000000000L));
+        // SDE ghi Instant upsert dạng ISO string nên script cần bản ISO của pv
+        // để so sánh từ điển khi deleted_at là chuỗi.
+        assertThat(p.get("pvIso")).isEqualTo("2023-11-14T22:13:20.000Z");
+    }
+
+    @Test
     void productScript_guardsByProductVersion() {
         String src = EsUpdateScripts.productScript(Map.of()).inline().source();
         assertThat(src).contains("productVersion");

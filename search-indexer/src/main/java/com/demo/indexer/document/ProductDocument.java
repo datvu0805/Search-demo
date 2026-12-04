@@ -102,6 +102,15 @@ public class ProductDocument {
     @Field(type = FieldType.Date)
     private Instant updatedAt;
 
+    /**
+     * Soft-delete (tombstone trong doc, mapping v3): null = đang bán;
+     * có giá trị = thời điểm xóa (epoch millis của event delete).
+     * Read-path lọc doc có field này; script Painless chặn event cũ
+     * hồi sinh và chỉ cho event mới hơn resurrect.
+     */
+    @Field(name = "deleted_at", type = FieldType.Date)
+    private Instant deletedAt;
+
     // Getter/Setter
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
@@ -137,4 +146,6 @@ public class ProductDocument {
     public void setStockVersion(Long stockVersion) { this.stockVersion = stockVersion; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+    public Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(Instant deletedAt) { this.deletedAt = deletedAt; }
 }
