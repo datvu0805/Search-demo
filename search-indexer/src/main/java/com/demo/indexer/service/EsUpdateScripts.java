@@ -59,7 +59,7 @@ public final class EsUpdateScripts {
               }
               boolean found = false;
               long total = 0;
-              for (entry in ctx._source.stockByWarehouse) {
+              for (def entry : ctx._source.stockByWarehouse) {
                 if (entry.warehouseId == params.warehouseId) {
                   entry.qty = params.qty;
                   entry.inStock = params.qty > 0;

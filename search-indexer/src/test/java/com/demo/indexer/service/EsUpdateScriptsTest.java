@@ -84,6 +84,16 @@ class EsUpdateScriptsTest {
     }
 
     @Test
+    void productScript_convertsRealParamsToJsonData() {
+        Map<String, Object> p = EsUpdateScripts.productParams(
+                "Ten", "Mo ta", "Ten Mo ta", "Ten Mo ta", "sony", "sony",
+                List.of(Map.of("k", "v")), 10.5, "audio", 123L,
+                Instant.ofEpochMilli(1000L));
+        var script = EsUpdateScripts.productScript(p);
+        assertThat(script.inline().params().keySet()).containsExactlyInAnyOrderElementsOf(p.keySet());
+    }
+
+    @Test
     void stockParams_buildsAllKeys() {
         Map<String, Object> p = EsUpdateScripts.stockParams("kho-hcm", 5, 456L,
                 Instant.ofEpochMilli(2000L));
