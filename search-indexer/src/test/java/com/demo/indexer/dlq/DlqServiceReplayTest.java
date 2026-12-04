@@ -88,6 +88,33 @@ class DlqServiceReplayTest {
     }
 
     @Test
+    void replay_missingHeaderFirst_freezesCommitButStillSendsLaterOffsets() {
+        // Chinh sach da chot: record thieu header (offset 0) giu commit dung yen
+        // (head-of-line-block) nhung record offset sau VAN DUOC GUI; replay sau
+        // gui lai (trung lap co chu y, consumer idempotent chiu duoc).
+        consumer.addRecord(rec(0, false));
+        consumer.addRecord(rec(1, true));
+        consumer.addRecord(rec(2, true));
+        var sent = new ArrayList<String>();
+        DlqService.Sender sender = (topic, key, value) -> sent.add(key);
+        DlqService.ReplayResult r = service.replayFrom(consumer, sender, 10);
+        assertThat(r.moved()).isEqualTo(2);
+        assertThat(sent).containsExactly("k1", "k2");
+        assertThat(r.note()).contains("thieu header");
+        // Commit dong bang: khong vuot qua record thieu header.
+        assertThat(consumer.committed(Set.of(tp)).get(tp)).isNull();
+
+        // Replay sau (tu committed cu) gui lai ca 3 -> k1/k2 la duplicate co chu y.
+        consumer.addRecord(rec(0, false));
+        consumer.addRecord(rec(1, true));
+        consumer.addRecord(rec(2, true));
+        var resent = new ArrayList<String>();
+        DlqService.ReplayResult r2 = service.replayFrom(consumer, (topic, key, value) -> resent.add(key), 10);
+        assertThat(r2.moved()).isEqualTo(2);
+        assertThat(resent).containsExactly("k1", "k2");
+    }
+
+    @Test
     void replay_resumesFromCommittedOffset() {
         // Khoa fix seekPastCommitted: committed offset = offset KE TIEP can doc.
         consumer.commitSync(Map.of(tp, new OffsetAndMetadata(5L)));

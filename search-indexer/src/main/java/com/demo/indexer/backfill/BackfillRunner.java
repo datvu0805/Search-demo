@@ -94,11 +94,20 @@ public class BackfillRunner implements ApplicationRunner {
      * {@code "products-v2-test"}).
      */
     public static String targetIndexFor(String version) {
+        return "products-v" + normalizeVersion(version);
+    }
+
+    /**
+     * Cat tien to {@code v} duy nhat mot cho: ca tao index
+     * ({@code IndexInitializer.indexNameFor}, khong strip) va ghi
+     * ({@code targetIndexFor}, co strip) phai resolve ve cung mot index.
+     */
+    static String normalizeVersion(String version) {
         String v = version == null ? "" : version.strip();
         if (v.startsWith("v") || v.startsWith("V")) {
             v = v.substring(1);
         }
-        return "products-v" + v;
+        return v;
     }
 
     @Override
@@ -233,7 +242,10 @@ public class BackfillRunner implements ApplicationRunner {
             log.info("[backfill] target index {} da ton tai", target);
             return;
         }
-        initializer.createVersionedIndex(version);
+        // Normalize ONCE: tao index phai resolve ve dung target se ghi.
+        // Truyen raw "v2-test" vao createVersionedIndex -> indexNameFor (khong
+        // strip) se tao "products-vv2-test" trong khi ghi vao "products-v2-test".
+        initializer.createVersionedIndex(normalizeVersion(version));
         log.info("[backfill] tao target index {} (qua IndexInitializer)", target);
     }
 

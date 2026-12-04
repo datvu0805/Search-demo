@@ -152,6 +152,12 @@ public class DlqService {
                     total++;
                     String originalTopic = header(rec, KafkaHeaders.DLT_ORIGINAL_TOPIC);
                     if (originalTopic == null) {
+                        // CHINH SACH DA CHOT (xem javadoc replayFrom, khong doi hanh vi):
+                        // record thieu header giu commit DUNG YEN (head-of-line-block
+                        // cho commit cua partition nay): record offset sau VAN DUOC GUI
+                        // tiep, nhung commit khong vuot qua no -> replay sau se gui
+                        // lai (trung lap co chu y; consumer chinh idempotent theo
+                        // id + guard version nen chiu duoc).
                         log.warn("[dlq] bo qua message thieu header topic goc (offset {})", rec.offset());
                         // Dong bang commit (khong qua mat no) nhung KHONG chan
                         // record sau / partition khac.
@@ -181,6 +187,8 @@ public class DlqService {
                     replayedCounter.increment();
                     moved++;
                     if (!broken.getOrDefault(tp, false)) {
+                        // Tien to thanh cong lien tuc: partition da broken thi
+                        // KHONG tien commit (giữ head-of-line-block, xem tren).
                         commits.put(tp, new OffsetAndMetadata(rec.offset() + 1));
                     }
                 }

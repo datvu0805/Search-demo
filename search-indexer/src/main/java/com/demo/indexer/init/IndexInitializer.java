@@ -90,7 +90,28 @@ public class IndexInitializer implements ApplicationRunner {
             boolean created = ops.create(settings, mapping);
             log.info("[es] tao index {} (mapping v2, synonym search-time): {}", index, created);
         } else {
-            log.info("[es] index {} da ton tai, giu nguyen mapping", index);
+            log.info("[es] index {} da ton tai, giu nguyen mapping (fingerprint={})",
+                    index, mappingFingerprint());
+        }
+    }
+
+    /**
+     * Fingerprint ops cua mapping hien tai trong resources (12 ky tu dau
+     * SHA-256 cua {@code es/products-mapping.json}): khi tai dung index cu,
+     * log cho thay code dang mang mapping nao de drift hien ro. Best-effort
+     * (doc loi -> "unknown"), khong doi hanh vi.
+     */
+    private static String mappingFingerprint() {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(read("es/products-mapping.json").getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(12);
+            for (int i = 0; i < 6; i++) {
+                sb.append(String.format("%02x", digest[i]));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "unknown";
         }
     }
 
@@ -200,7 +221,8 @@ public class IndexInitializer implements ApplicationRunner {
 
     /**
      * Gán cả 2 alias (đọc + ghi) -> index mục tiêu trong CÙNG một actions
-     * batch (atomic): gỡ khỏi v1 nếu có rồi add cả 2 alias vào target.
+     * batch (atomic): gỡ khỏi MỌI index đang giữ alias rồi add cả 2 alias
+     * vào target (v1 / vN-1 / index test cũ không bị kẹt 2-alias).
      */
     private void switchAliasesTo(String target) {
         try {
@@ -209,35 +231,7 @@ public class IndexInitializer implements ApplicationRunner {
                 throw new IllegalStateException("[es] target index " + target
                         + " khong ton tai, KHONG the gan alias (fail loud)");
             }
-            var actions = new org.springframework.data.elasticsearch.core.index.AliasActions();
-            // Chỉ gỡ v1 khi v1 tồn tại — remove index không tồn tại làm cả batch alias fail.
-            try {
-                if (es.indexOps(IndexCoordinates.of(INDEX_V1)).exists()) {
-                    actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Remove(
-                            org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
-                                    .withIndices(INDEX_V1)
-                                    .withAliases(READ_ALIAS)
-                                    .build()));
-                    actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Remove(
-                            org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
-                                    .withIndices(INDEX_V1)
-                                    .withAliases(WRITE_ALIAS)
-                                    .build()));
-                }
-            } catch (Exception e) {
-                log.debug("[es] bo qua kiem tra alias v1: {}", e.getMessage());
-            }
-            actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Add(
-                    org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
-                            .withIndices(target)
-                            .withAliases(READ_ALIAS)
-                            .build()));
-            actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Add(
-                    org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
-                            .withIndices(target)
-                            .withAliases(WRITE_ALIAS)
-                            .build()));
-            targetOps.alias(actions);
+            targetOps.alias(buildAliasSwitchActions(currentAliasIndices(), target));
             log.info("[es] gan alias {} + {} -> {}", READ_ALIAS, WRITE_ALIAS, target);
             // Health-check: cả 2 alias phải trỏ target thật, không thì fail loud (giữ đọc cũ).
             boolean readOk = client.indices().existsAlias(e -> e.name(READ_ALIAS).index(target)).value();
@@ -250,6 +244,56 @@ public class IndexInitializer implements ApplicationRunner {
             log.warn("[es] khong gan duoc alias {}: {}", READ_ALIAS, e.getMessage());
             throw new IllegalStateException("[es] alias switch that bai, GIU NGUYEN duong doc cu", e);
         }
+    }
+
+    /**
+     * Dung batch chuyen alias (pure, package-visible de test): gỡ cả 2 alias
+     * khỏi MỌI index đang giữ (trừ target) rồi add cả 2 vào target — caller
+     * gửi đi trong MỘT lần gọi {@code alias()} duy nhất.
+     */
+    static org.springframework.data.elasticsearch.core.index.AliasActions buildAliasSwitchActions(
+            java.util.Set<String> currentIndices, String target) {
+        var actions = new org.springframework.data.elasticsearch.core.index.AliasActions();
+        for (String idx : currentIndices) {
+            if (idx.equals(target)) {
+                continue;
+            }
+            for (String alias : java.util.List.of(READ_ALIAS, WRITE_ALIAS)) {
+                actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Remove(
+                        org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
+                                .withIndices(idx)
+                                .withAliases(alias)
+                                .build()));
+            }
+        }
+        for (String alias : java.util.List.of(READ_ALIAS, WRITE_ALIAS)) {
+            actions.add(new org.springframework.data.elasticsearch.core.index.AliasAction.Add(
+                    org.springframework.data.elasticsearch.core.index.AliasActionParameters.builder()
+                            .withIndices(target)
+                            .withAliases(alias)
+                            .build()));
+        }
+        return actions;
+    }
+
+    /**
+     * Mọi index hiện giữ ít nhất 1 trong 2 alias (best-effort: alias chưa tồn
+     * tại -> coi như rỗng, không chặn switch).
+     */
+    private java.util.Set<String> currentAliasIndices() {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        for (String alias : java.util.List.of(READ_ALIAS, WRITE_ALIAS)) {
+            final String name = alias;
+            try {
+                var resp = client.indices().getAlias(g -> g.name(name));
+                if (resp.result() != null) {
+                    out.addAll(resp.result().keySet());
+                }
+            } catch (Exception e) {
+                log.debug("[es] khong doc duoc alias {} (coi nhu chua co): {}", name, e.getMessage());
+            }
+        }
+        return out;
     }
 
     private static String read(String path) throws Exception {

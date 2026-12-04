@@ -145,6 +145,10 @@ public class ProductIndexService {
         upsert.setProductVersion(eventVersion);
         upsert.setUpdatedAt(eventTime);
 
+        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
+        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
+        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
+        // ngoai pham vi thay doi nay.
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
                         .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)
@@ -216,6 +220,10 @@ public class ProductIndexService {
         upsert.setStockVersion(eventVersion);
         upsert.setUpdatedAt(Instant.ofEpochMilli(eventVersion));
 
+        // NOTE (documented parity, khong doi hanh vi): event cu den sau delete
+        // (stale post-delete) di qua upsert nay se tao lai doc — dung nhu code
+        // cu get+save. Tombstone co version de chan hoi sinh la follow-up,
+        // ngoai pham vi thay doi nay.
         co.elastic.clients.elasticsearch.core.UpdateRequest<ProductDocument, ProductDocument> req =
                 new co.elastic.clients.elasticsearch.core.UpdateRequest.Builder<ProductDocument, ProductDocument>()
                         .index(com.demo.indexer.init.IndexInitializer.WRITE_ALIAS)

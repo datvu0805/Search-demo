@@ -122,6 +122,21 @@ class BackfillRunnerTest {
     }
 
     @Test
+    void ensureTargetIndex_normalizesLeadingVSoCreateMatchesWriteTarget() throws Exception {
+        // BACKFILL_TARGET_VERSION=v2-test: tao index phai resolve ve dung
+        // target se ghi (products-v2-test), khong phai products-vv2-test.
+        IndexOperations ops = mock(IndexOperations.class);
+        when(es.indexOps(IndexCoordinates.of("products-v2-test"))).thenReturn(ops);
+        when(ops.exists()).thenReturn(false);
+        BackfillRunner runner = new BackfillRunner(es, productStub, inventoryStub, initializer);
+
+        runner.ensureTargetIndex(BackfillRunner.targetIndexFor("v2-test"), "v2-test");
+
+        assertThat(BackfillRunner.targetIndexFor("2-test")).isEqualTo("products-v2-test");
+        verify(initializer, times(1)).createVersionedIndex("2-test");
+    }
+
+    @Test
     void ensureTargetIndex_skipsCreationWhenTargetExists() throws Exception {
         IndexOperations ops = mock(IndexOperations.class);
         when(es.indexOps(IndexCoordinates.of("products-v2-test"))).thenReturn(ops);
