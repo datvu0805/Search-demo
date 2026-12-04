@@ -1,0 +1,32 @@
+syntax = "proto3";
+// Định nghĩa API gRPC của product-service cho backfill DB → ES.
+// - search-indexer gọi StreamProducts để quét toàn bộ bảng products theo keyset id ASC,
+//   thay vì đọc lại CDC từ đầu khi build index versioned mới (Task 3).
+package product;
+
+option java_package = "com.demo.product.grpc";
+option java_outer_classname = "ProductProto";
+
+// Service sản phẩm: stream từng trang product cho backfill.
+service ProductService {
+  // Stream 1 trang product có id > last_id, sắp xếp id ASC, tối đa page_size dòng.
+  rpc StreamProducts (StreamRequest) returns (stream ProductMessage);
+}
+
+// Request: con trỏ keyset + kích thước trang.
+message StreamRequest {
+  int64 last_id = 1;   // chỉ trả product có id > last_id (trang đầu tiên: 0)
+  int32 page_size = 2; // số dòng tối đa, server cap ở 500
+}
+
+// Một dòng bảng products — đủ field CDC `after` + attributes JSON string + updatedAt millis.
+message ProductMessage {
+  int64 id = 1;
+  string name = 2;
+  string description = 3;
+  double price = 4;
+  string category = 5;
+  string brand = 6;
+  string attributes = 7;        // JSON map string, rỗng khi không có biến thể
+  int64 updated_at_millis = 8;  // epoch-millis của updatedAt (guard version cho Task 3)
+}

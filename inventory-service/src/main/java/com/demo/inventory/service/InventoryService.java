@@ -61,4 +61,13 @@ public class InventoryService {
     public int getQuantityOrZero(Long productId) {
         return repository.findById(productId).map(Inventory::getQuantity).orElse(0);
     }
+
+    /** Tra bulk nhiều product 1 lần (backfill gRPC batch 100 id). */
+    @Transactional(readOnly = true)
+    public java.util.List<Inventory> getByProductIds(java.util.List<Long> productIds) {
+        if (productIds == null || productIds.isEmpty()) {
+            return java.util.List.of();
+        }
+        return repository.findAllById(productIds);
+    }
 }
