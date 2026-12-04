@@ -6,6 +6,7 @@ import org.apache.kafka.clients.consumer.Consumer;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.common.PartitionInfo;
 import org.apache.kafka.common.TopicPartition;
@@ -21,9 +22,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Replay + thống kê DLQ `search.products.dlq`.
@@ -66,47 +69,128 @@ public class DlqService {
     public record ReplayResult(int moved, String note) {
     }
 
+    /** Gui 1 event ve topic goc. Nem loi neu gui that bai. */
+    @FunctionalInterface
+    public interface Sender {
+        void send(String topic, String key, String value) throws Exception;
+    }
+
     /** Đọc tối đa max message mới từ DLQ rồi bắn lại topic gốc, giữ nguyên key. */
     public ReplayResult replay(int max) {
         Map<String, Object> props = consumerProps();
-        int moved = 0;
         try (Consumer<String, String> consumer = new KafkaConsumer<>(props)) {
-            List<TopicPartition> partitions = partitionsOf(consumer, DLQ_TOPIC);
-            if (partitions.isEmpty()) {
-                return new ReplayResult(0, "DLQ chua ton tai (chua co loi nao)");
-            }
-            consumer.assign(partitions);
-            consumer.seekToBeginning(partitions);
-            // Bỏ qua message đã replay ở lần trước (theo offset đã commit của group).
-            seekPastCommitted(consumer, partitions);
-
-            long deadline = System.currentTimeMillis() + 20_000;
-            while (moved < max && System.currentTimeMillis() < deadline) {
-                ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(2));
-                if (records.isEmpty()) {
-                    break;
-                }
-                for (ConsumerRecord<String, String> rec : records) {
-                    if (moved >= max) {
-                        break;
-                    }
-                    String originalTopic = header(rec, KafkaHeaders.DLT_ORIGINAL_TOPIC);
-                    if (originalTopic == null) {
-                        log.warn("[dlq] bo qua message thieu header topic goc (offset {})", rec.offset());
-                        continue;
-                    }
-                    template.send(new ProducerRecord<>(originalTopic, rec.key(), rec.value())).get();
-                    replayedCounter.increment();
-                    moved++;
-                }
-                consumer.commitSync();
-            }
+            return replayFrom(consumer,
+                    (topic, key, value) -> template.send(new ProducerRecord<>(topic, key, value)).get(), max);
         } catch (RuntimeException e) {
             throw e;
         } catch (Exception e) {
             throw new IllegalStateException("Replay DLQ that bai: " + e.getMessage(), e);
         }
-        return new ReplayResult(moved, moved == 0 ? "Khong co message DLQ moi" : "Da ban lai " + moved + " event ve topic goc");
+    }
+
+    /**
+     * Loi replay thuan: doc tu committed offset, gui tuan tu tung partition,
+     * chi commit tien to thanh cong lien tuc moi partition.
+     * <p>
+     * - Record thieu header topic goc: bo qua (khong dem moved), khong commit
+     *   qua mat no, nhung khong chan record sau / partition khac.
+     * - Sender nem loi: dung partition do, partition khac van gui + commit
+     *   phan thanh cong; loi duoc ghi vao note (khong propagate de giu
+     *   commit da thuc hien).
+     */
+    ReplayResult replayFrom(Consumer<String, String> consumer, Sender sender, int max) {
+        List<TopicPartition> partitions = partitionsOf(consumer, DLQ_TOPIC);
+        if (partitions.isEmpty()) {
+            return new ReplayResult(0, "DLQ chua ton tai (chua co loi nao)");
+        }
+        consumer.assign(partitions);
+        consumer.seekToBeginning(partitions);
+        // Bỏ qua message đã replay ở lần trước (theo offset đã commit của group).
+        seekPastCommitted(consumer, partitions);
+
+        int moved = 0;
+        String failure = null;
+        boolean senderDown = false;
+        Map<TopicPartition, OffsetAndMetadata> commits = new HashMap<>();
+        // Partition da gap ban loi: commit dong bang o tien to thanh cong (khong qua mat no).
+        Map<TopicPartition, Boolean> broken = new HashMap<>();
+        // Partition dung han vi sender hong: bo qua record con lai cua no.
+        Set<TopicPartition> halted = new HashSet<>();
+        long deadline = System.currentTimeMillis() + 20_000;
+        while (!senderDown && moved < max && System.currentTimeMillis() < deadline) {
+            ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(2));
+            if (records.isEmpty()) {
+                break;
+            }
+            // Gom theo partition, giu thu tu offset trong tung partition.
+            Map<TopicPartition, List<ConsumerRecord<String, String>>> byPartition = new LinkedHashMap<>();
+            for (ConsumerRecord<String, String> rec : records) {
+                byPartition.computeIfAbsent(new TopicPartition(rec.topic(), rec.partition()),
+                        k -> new ArrayList<>()).add(rec);
+            }
+            boolean stop = false;
+            for (Map.Entry<TopicPartition, List<ConsumerRecord<String, String>>> e : byPartition.entrySet()) {
+                TopicPartition tp = e.getKey();
+                for (ConsumerRecord<String, String> rec : e.getValue()) {
+                    if (moved >= max) {
+                        stop = true;
+                        break;
+                    }
+                    if (halted.contains(tp)) {
+                        continue;
+                    }
+                    String originalTopic = header(rec, KafkaHeaders.DLT_ORIGINAL_TOPIC);
+                    if (originalTopic == null) {
+                        log.warn("[dlq] bo qua message thieu header topic goc (offset {})", rec.offset());
+                        // Dong bang commit (khong qua mat no) nhung KHONG chan
+                        // record sau / partition khac.
+                        broken.put(tp, true);
+                        if (failure == null) {
+                            failure = "thieu header topic goc (partition " + tp.partition()
+                                    + " offset " + rec.offset() + ")";
+                        }
+                        continue;
+                    }
+                    try {
+                        sender.send(originalTopic, rec.key(), rec.value());
+                    } catch (Exception ex) {
+                        log.warn("[dlq] replay that bai (partition {} offset {}): {}",
+                                tp.partition(), rec.offset(), ex.getMessage());
+                        broken.put(tp, true);
+                        halted.add(tp);
+                        if (failure == null) {
+                            failure = ex.getMessage();
+                        }
+                        // Dung partition nay; het batch thi dung han de khoi quay
+                        // GUI vao sender hong (van commit phan thanh cong).
+                        senderDown = true;
+                        break;
+                    }
+                    replayedCounter.increment();
+                    moved++;
+                    if (!broken.getOrDefault(tp, false)) {
+                        commits.put(tp, new OffsetAndMetadata(rec.offset() + 1));
+                    }
+                }
+                if (stop || senderDown) {
+                    break;
+                }
+            }
+            if (stop) {
+                break;
+            }
+        }
+        if (!commits.isEmpty()) {
+            consumer.commitSync(commits);
+        }
+        if (moved == 0) {
+            return new ReplayResult(0, failure == null
+                    ? "Khong co message DLQ moi"
+                    : "Khong replay duoc message nao: " + failure);
+        }
+        return new ReplayResult(moved, failure == null
+                ? "Da ban lai " + moved + " event ve topic goc"
+                : "Da ban lai " + moved + " event ve topic goc (dung som: " + failure + ")");
     }
 
     /** Thống kê cho FE + cảnh báo log khi tồn đọng vượt ngưỡng. */
@@ -196,7 +280,9 @@ public class DlqService {
     private static void seekPastCommitted(Consumer<String, String> consumer, List<TopicPartition> partitions) {
         consumer.committed(new java.util.HashSet<>(partitions)).forEach((tp, offset) -> {
             if (offset != null) {
-                consumer.seek(tp, offset.offset() + 1);
+                // Committed offset = offset KE TIEP can doc (quy uoc Kafka,
+                // khop voi commitSync(map offset+1) va pendingCount).
+                consumer.seek(tp, offset.offset());
             }
         });
     }
