@@ -84,7 +84,7 @@ public class KafkaErrorConfig {
             } catch (Exception publishEx) {
                 dlqPublishFailed.increment();
                 log.error("[dlq] publish sang DLQ that bai (topic {} partition {} offset {}): {}",
-                        record.topic(), record.partition(), record.offset(), publishEx.getMessage());
+                        record.topic(), record.partition(), record.offset(), publishEx.getMessage(), publishEx);
                 throw publishEx;
             }
         };
