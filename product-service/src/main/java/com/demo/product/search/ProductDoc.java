@@ -75,6 +75,10 @@ public class ProductDoc {
     @Field(type = FieldType.Date)
     private Instant updatedAt;
 
+    /** Tombstone xóa mềm: có giá trị = hàng đã xóa, bị lọc khỏi mọi đường đọc. */
+    @Field(name = "deleted_at", type = FieldType.Date)
+    private Instant deletedAt;
+
     public String getId() { return id; }
     public void setId(String id) { this.id = id; }
     public String getPid() { return pid; }
@@ -109,4 +113,6 @@ public class ProductDoc {
     public void setStockVersion(Long stockVersion) { this.stockVersion = stockVersion; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
+    public Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(Instant deletedAt) { this.deletedAt = deletedAt; }
 }

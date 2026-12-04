@@ -1,0 +1,67 @@
+{
+  "properties": {
+    "pid": { "type": "keyword" },
+    "name": {
+      "type": "text",
+      "analyzer": "vi_fold",
+      "search_analyzer": "vi_search",
+      "fields": {
+        "standard": {
+          "type": "text",
+          "analyzer": "vi_standard_fold",
+          "search_analyzer": "vi_standard_fold"
+        }
+      }
+    },
+    "description": {
+      "type": "text",
+      "analyzer": "vi_fold",
+      "search_analyzer": "vi_search",
+      "fields": {
+        "standard": {
+          "type": "text",
+          "analyzer": "vi_standard_fold",
+          "search_analyzer": "vi_standard_fold"
+        }
+      }
+    },
+    "searchText": {
+      "type": "text",
+      "analyzer": "vi_fold",
+      "search_analyzer": "vi_search"
+    },
+    "nameNoaccent": {
+      "type": "text",
+      "analyzer": "vi_standard_fold",
+      "search_analyzer": "vi_standard_fold"
+    },
+    "brand": { "type": "keyword" },
+    "brand_text": {
+      "type": "text",
+      "analyzer": "vi_standard_fold",
+      "search_analyzer": "vi_standard_fold"
+    },
+    "attributes": {
+      "type": "nested",
+      "properties": {
+        "name": { "type": "keyword" },
+        "value": { "type": "keyword" }
+      }
+    },
+    "price": { "type": "double" },
+    "category": { "type": "keyword" },
+    "stock": { "type": "integer" },
+    "stockByWarehouse": {
+      "type": "nested",
+      "properties": {
+        "warehouseId": { "type": "keyword" },
+        "qty": { "type": "integer" },
+        "inStock": { "type": "boolean" }
+      }
+    },
+    "productVersion": { "type": "long" },
+    "stockVersion": { "type": "long" },
+    "updatedAt": { "type": "date" },
+    "deleted_at": { "type": "date" }
+  }
+}

@@ -142,4 +142,51 @@ class SyncStatusServiceTest {
         assertThat(r.details()).isEmpty();
         assertThat(r.checked()).isEqualTo(1);
     }
+
+    @Test
+    void getStatus_countExcludesDeletedDocs() {
+        // Count ES phải mang filter must_not exists deleted_at để tombstone
+        // không đội tổng read-model (Task 3 migration verify dựa vào count này).
+        when(repository.count()).thenReturn(5L);
+        when(es.count(any(Query.class), eq(ProductDoc.class))).thenReturn(4L);
+        var status = service.getStatus();
+        assertThat(status.esCount()).isEqualTo(4L);
+        var captor = org.mockito.ArgumentCaptor.forClass(Query.class);
+        verify(es).count(captor.capture(), eq(ProductDoc.class));
+        var nativeQuery = (org.springframework.data.elasticsearch.client.elc.NativeQuery) captor.getValue();
+        String json = toJson(nativeQuery.getQuery());
+        assertThat(json).contains("deleted_at");
+        assertThat(json).contains("must_not");
+    }
+
+    @Test
+    void reconcile_tombstoneDocCountsAsMismatch() {
+        // PG chỉ có row sống; ES doc mang deleted_at (hàng đã xóa) mà trùng id
+        // mẫu PG = lệch (hàng xóa không được tính là khớp).
+        Product p = pgProduct(7, "100");
+        ProductDoc d = esDoc("7", 100.0, 5);
+        d.setDeletedAt(now);
+        // Như stubReconcile nhưng KHÔNG stub fetchStock: doc tombstone bị skip
+        // khỏi vòng so stock nên stub đó thừa (Mockito strict-stubs báo lỗi).
+        when(repository.count()).thenReturn(1L);
+        when(repository.findAll(any(Pageable.class))).thenReturn(new PageImpl<>(List.of(p)));
+        when(es.count(any(Query.class), eq(ProductDoc.class))).thenReturn(1L);
+        when(es.multiGet(any(Query.class), eq(ProductDoc.class), any(IndexCoordinates.class)))
+                .thenReturn(List.of(MultiGetItem.of(d, null)));
+        ReconcileReport r = service.reconcile(10);
+        assertThat(r.mismatchedProductIds()).containsExactly("7");
+        assertThat(r.details()).hasSize(1);
+        assertThat(r.details().get(0).fields()).containsExactly("deleted");
+    }
+
+    private static String toJson(co.elastic.clients.elasticsearch._types.query_dsl.Query q) {
+        var mapper = new co.elastic.clients.json.jackson.JacksonJsonpMapper();
+        var sw = new java.io.StringWriter();
+        try (var gen = mapper.jsonProvider().createGenerator(sw)) {
+            q.serialize(gen, mapper);
+        } catch (Exception e) {
+            throw new IllegalStateException("khong serialize duoc query", e);
+        }
+        return sw.toString();
+    }
 }

@@ -13,6 +13,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
 
+import java.time.Instant;
+
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
@@ -88,6 +90,36 @@ class ProductIndexServiceScriptTest {
         assertThat(req.script().inline().source()).contains("productVersion");
         assertThat(req.upsert()).isNotNull();
         assertThat(req.upsert().getPid()).isEqualTo("7");
+    }
+
+    @Test
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    void deleteEvent_sendsScriptedTombstoneUpdateWithUpsert() throws Exception {
+        // op=d không es.delete nữa: scripted update + upsert tombstone,
+        // retryOnConflict(3) như mọi write khác.
+        ObjectNode before = JSON.createObjectNode();
+        before.put("id", "7");
+        before.put("updatedAt", 1700000000000L);
+        ObjectNode payload = JSON.createObjectNode();
+        payload.put("op", "d");
+        payload.set("before", before);
+        payload.put("ts_ms", 1700000005000L);
+        service.applyProductEvent(payload);
+
+        ArgumentCaptor<UpdateRequest> cap = ArgumentCaptor.forClass(UpdateRequest.class);
+        verify(client).update(cap.capture(), eq(ProductDocument.class));
+        UpdateRequest<ProductDocument, ProductDocument> req = cap.getValue();
+        assertThat(req.retryOnConflict()).isEqualTo(3);
+        assertThat(req.index()).isEqualTo("products-write");
+        assertThat(req.id()).isEqualTo("7");
+        assertThat(req.script()).isNotNull();
+        assertThat(req.script().isInline()).isTrue();
+        assertThat(req.script().inline().source()).contains("deleted_at");
+        assertThat(req.upsert()).isNotNull();
+        assertThat(req.upsert().getPid()).isEqualTo("7");
+        // pv = ts_ms; upsert mang deleted_at để doc chưa tồn tại vẫn có tombstone.
+        assertThat(req.upsert().getDeletedAt()).isEqualTo(Instant.ofEpochMilli(1700000005000L));
+        assertThat(req.upsert().getProductVersion()).isEqualTo(1700000005000L);
     }
 
     @Test

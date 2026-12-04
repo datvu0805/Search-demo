@@ -38,15 +38,28 @@ public class SyncStatusService {
 
     public SyncStatus getStatus() {
         long pg = repository.count();
-        var matchAll = NativeQuery.builder().withQuery(q -> q.matchAll(m -> m)).build();
+        NativeQuery liveOnly = liveOnlyCountQuery();
         long esCount;
         try {
-            esCount = es.count(matchAll, ProductDoc.class);
+            esCount = es.count(liveOnly, ProductDoc.class);
         } catch (NoSuchIndexException e) {
             esCount = 0; // index chưa có = chưa đồng bộ bản ghi nào
         }
         LagInfo lag = fetchLag();
         return new SyncStatus(pg, esCount, pg - esCount, lag.consumerLag(), lag.dlqPending());
+    }
+
+    /**
+     * Đếm doc còn sống: tombstone xóa mềm (deleted_at set) không tính vào
+     * tổng read-model. PG chỉ đếm row sống nên ES cũng phải loại doc xóa
+     * thì gap mới phản ánh đúng độ trễ CDC.
+     */
+    private static NativeQuery liveOnlyCountQuery() {
+        return NativeQuery.builder()
+                .withQuery(q -> q.bool(b -> b
+                        .filter(f -> f.matchAll(m -> m))
+                        .mustNot(m -> m.exists(e -> e.field("deleted_at")))))
+                .build();
     }
 
     /**
@@ -107,8 +120,7 @@ public class SyncStatusService {
         long pg = repository.count();
         long esCount;
         try {
-            var matchAll = NativeQuery.builder().withQuery(q -> q.matchAll(m -> m)).build();
-            esCount = es.count(matchAll, ProductDoc.class);
+            esCount = es.count(liveOnlyCountQuery(), ProductDoc.class);
         } catch (NoSuchIndexException e) {
             esCount = 0;
         }
@@ -147,6 +159,11 @@ public class SyncStatusService {
                 if (d == null) {
                     mismatched.add(e.getKey());
                     detailMap.put(e.getKey(), new ArrayList<>(List.of("missing")));
+                } else if (d.getDeletedAt() != null) {
+                    // PG chỉ sample row sống: ES doc mang tombstone mà trùng id
+                    // mẫu = lệch (hàng xóa không được tính là khớp).
+                    mismatched.add(e.getKey());
+                    detailMap.put(e.getKey(), new ArrayList<>(List.of("deleted")));
                 } else {
                     List<String> fields = mismatchedFields(e.getValue(), d);
                     if (!fields.isEmpty()) {
@@ -165,7 +182,7 @@ public class SyncStatusService {
                     break;
                 }
                 ProductDoc d = docs.get(e.getKey());
-                if (d == null) {
+                if (d == null || d.getDeletedAt() != null) {
                     continue;
                 }
                 Integer qty = fetchStock(e.getKey());

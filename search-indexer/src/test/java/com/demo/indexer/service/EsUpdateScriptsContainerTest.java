@@ -145,6 +145,87 @@ class EsUpdateScriptsContainerTest {
         assertThat(getSource(idx + "/_doc/s-new").get("pid")).isEqualTo("s-new");
     }
 
+    @Test
+    void deleteScript_setsTombstoneAndGuardsStaleDelete() throws Exception {
+        String idx = "scripts-delete";
+        put(idx, "{}");
+        put(idx + "/_doc/p1?refresh", JSON.writeValueAsString(Map.of(
+                "name", "Live", "productVersion", 100)));
+
+        // Delete pv=200 (>= productVersion 100) -> tombstone.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.DELETE_SOURCE,
+                EsUpdateScripts.deleteParams(200L, Instant.ofEpochMilli(200L)), null));
+        Map<String, Object> doc = getSource(idx + "/_doc/p1");
+        assertThat(((Number) doc.get("deleted_at")).longValue()).isEqualTo(200L);
+        assertThat(((Number) doc.get("productVersion")).longValue()).isEqualTo(200L);
+
+        // Delete cũ (pv=150) đến sau -> skip, tombstone giữ nguyên.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.DELETE_SOURCE,
+                EsUpdateScripts.deleteParams(150L, Instant.ofEpochMilli(150L)), null));
+        assertThat(((Number) getSource(idx + "/_doc/p1").get("deleted_at")).longValue())
+                .isEqualTo(200L);
+    }
+
+    @Test
+    void softDelete_staleStaysHiddenNewerResurrects() throws Exception {
+        String idx = "scripts-tombstone";
+        put(idx, "{}");
+        put(idx + "/_doc/p1?refresh", JSON.writeValueAsString(Map.of(
+                "name", "Live", "productVersion", 100,
+                "stock", 3, "stockVersion", 5,
+                "stockByWarehouse", List.of(Map.of("warehouseId", "kho-a", "qty", 3, "inStock", true)))));
+
+        // Xóa ở pv=200.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.DELETE_SOURCE,
+                EsUpdateScripts.deleteParams(200L, Instant.ofEpochMilli(200L)), null));
+
+        // Event product cũ (pv=150) đến sau delete -> vẫn ẩn, không hồi sinh.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.PRODUCT_SOURCE,
+                EsUpdateScripts.productParams("STALE", "d", "s", "n", null, null,
+                        List.of(), 1.0, "c", 150L, Instant.ofEpochMilli(150L)), null));
+        Map<String, Object> doc = getSource(idx + "/_doc/p1");
+        assertThat(doc.get("name")).isEqualTo("Live");
+        assertThat(((Number) doc.get("deleted_at")).longValue()).isEqualTo(200L);
+
+        // Event stock (kể cả mới) trên doc đã xóa -> skip, tồn không đổi.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.STOCK_SOURCE,
+                EsUpdateScripts.stockParams("kho-a", 99, 300L, Instant.ofEpochMilli(300L)), null));
+        assertThat(((Number) getSource(idx + "/_doc/p1").get("stock")).intValue()).isEqualTo(3);
+
+        // Event product mới hơn (pv=250, tái tạo thật) -> hồi sinh: đủ field mới,
+        // deleted_at clear.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.PRODUCT_SOURCE,
+                EsUpdateScripts.productParams("Back", "d", "s", "n", null, null,
+                        List.of(), 9.0, "c", 250L, Instant.ofEpochMilli(250L)), null));
+        doc = getSource(idx + "/_doc/p1");
+        assertThat(doc.get("name")).isEqualTo("Back");
+        assertThat(doc).doesNotContainKey("deleted_at");
+    }
+
+    @Test
+    void softDelete_stringTombstoneFromUpsert_stillGuardsAndResurrects() throws Exception {
+        // Tombstone do upsert SDE tạo (Instant ghi dạng ISO string, không phải millis).
+        String idx = "scripts-tombstone-str";
+        put(idx, "{}");
+        put(idx + "/_doc/p1?refresh", JSON.writeValueAsString(Map.of(
+                "name", "Live", "productVersion", 1700000000000L,
+                "deleted_at", "2023-11-14T22:13:20.000Z")));
+
+        // Stale (pv nhỏ hơn) -> skip.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.PRODUCT_SOURCE,
+                EsUpdateScripts.productParams("STALE", "d", "s", "n", null, null,
+                        List.of(), 1.0, "c", 1699999999999L, Instant.ofEpochMilli(1699999999999L)), null));
+        assertThat(getSource(idx + "/_doc/p1").get("name")).isEqualTo("Live");
+
+        // Mới hơn -> hồi sinh, clear deleted_at.
+        post(idx + "/_update/p1?refresh", updateBody(EsUpdateScripts.PRODUCT_SOURCE,
+                EsUpdateScripts.productParams("Back", "d", "s", "n", null, null,
+                        List.of(), 9.0, "c", 1700000000001L, Instant.ofEpochMilli(1700000000001L)), null));
+        Map<String, Object> doc = getSource(idx + "/_doc/p1");
+        assertThat(doc.get("name")).isEqualTo("Back");
+        assertThat(doc).doesNotContainKey("deleted_at");
+    }
+
     // ---- HTTP helpers (REST thuần để test đúng source Painless production) ----
 
     private static String updateBody(String source, Map<String, Object> params, Map<String, Object> upsert)

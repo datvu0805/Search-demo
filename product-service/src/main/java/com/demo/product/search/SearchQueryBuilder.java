@@ -147,6 +147,10 @@ public final class SearchQueryBuilder {
             // ý nghĩa mờ — bỏ qua warehouseId để tránh trả rỗng khó hiểu.
             log.debug("bo qua warehouseId vi inStock=false");
         }
+        // Xóa mềm: hàng đã xóa (deleted_at set) không bao giờ ra kết quả đọc.
+        // Task 1 resurrect xóa key khỏi _source (không để null) nên
+        // must_not exists là đủ — khớp guard Painless phía indexer.
+        bool.mustNot(m -> m.exists(e -> e.field("deleted_at")));
     }
 
     /** Terms facet brand/category + nested attributes (size 20) cho UI lọc. */

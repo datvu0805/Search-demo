@@ -53,9 +53,35 @@ public class IndexInitializer implements ApplicationRunner {
         return (v == null || v.isBlank()) ? "2" : v.strip();
     }
 
-    /** Tên index theo version: {@code products-vN}. */
-    static String indexNameFor(String version) {
-        return "products-v" + version;
+    /** Tên index theo version: {@code products-vN} (chấp nhận cả {@code "v3"}/{@code "3"}). */
+    public static String indexNameFor(String version) {
+        return "products-v" + stripVPrefix(version);
+    }
+
+    /**
+     * Chuẩn hóa version: bỏ tiền tố {@code v} (để {@code "v3"}/{@code "3"}
+     * cùng ra {@code products-v3}). Mọi caller dùng chung qua
+     * {@code indexNameFor} thay vì normalize riêng lẻ.
+     */
+    private static String stripVPrefix(String version) {
+        String v = version == null ? "" : version.strip();
+        if ((v.startsWith("v") || v.startsWith("V")) && v.length() > 1) {
+            return v.substring(1);
+        }
+        return v;
+    }
+
+    /**
+     * File mapping theo version: {@code es/products-mapping-v{N}.json} nếu có,
+     * fallback file cũ {@code es/products-mapping.json} (v1/v2 chưa tách file).
+     */
+    static String mappingResourceFor(String version) {
+        String v = stripVPrefix(version);
+        String candidate = "es/products-mapping-v" + v + ".json";
+        if (!v.isEmpty() && new ClassPathResource(candidate).exists()) {
+            return candidate;
+        }
+        return "es/products-mapping.json";
     }
 
     @Override
@@ -94,10 +120,11 @@ public class IndexInitializer implements ApplicationRunner {
         String index = indexNameFor(version);
         var ops = es.indexOps(IndexCoordinates.of(index));
         if (!ops.exists()) {
+            String mappingResource = mappingResourceFor(version);
             Map<String, Object> settings = buildSettings();
-            Document mapping = Document.parse(read("es/products-mapping.json"));
+            Document mapping = Document.parse(read(mappingResource));
             boolean created = ops.create(settings, mapping);
-            log.info("[es] tao index {} (mapping v2, synonym search-time): {}", index, created);
+            log.info("[es] tao index {} (mapping {}): {}", index, mappingResource, created);
         } else {
             log.info("[es] index {} da ton tai, giu nguyen mapping (fingerprint={})",
                     index, mappingFingerprint());
@@ -232,8 +259,11 @@ public class IndexInitializer implements ApplicationRunner {
      * Gán cả 2 alias (đọc + ghi) -> index mục tiêu trong CÙNG một actions
      * batch (atomic): gỡ khỏi MỌI index đang giữ alias rồi add cả 2 alias
      * vào target (v1 / vN-1 / index test cũ không bị kẹt 2-alias).
+     * <p>
+     * Public từ Task 3 để {@code MigrationService} tái dùng cho cutover /
+     * rollback (cùng 1 batch + health-check, không viết lại).
      */
-    private void switchAliasesTo(String target) {
+    public void switchAliasesTo(String target) {
         try {
             var targetOps = es.indexOps(IndexCoordinates.of(target));
             if (!targetOps.exists()) {

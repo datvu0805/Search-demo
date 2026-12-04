@@ -113,8 +113,17 @@ class SearchRelevanceTest {
     }
 
     @Test
-    void crossShape_nativeQueryAndSearchRequest_shareCoreQueryJson() {
-        SearchParams p = params("tai nghe sony xm5");
+    void deletedRow_neverSurfacesInQuery() {
+        // Hàng đã xóa (deleted_at set) không ra kết quả với mọi q:
+        // core query luôn mang must_not exists deleted_at, boost chốt giữ nguyên.
+        String json = toJson(SearchQueryBuilder.buildQuery(params("phone")));
+        assertThat(json).contains("deleted_at");
+        assertThat(json).contains("must_not");
+        assertPhraseBoosts(json, "phone", "phone");
+    }
+
+    @Test
+    void crossShape_nativeQueryAndSearchRequest_shareCoreQueryJson() {        SearchParams p = params("tai nghe sony xm5");
 
         NativeQueryBuilder nb = NativeQuery.builder();
         nb.withQuery(qb -> {
