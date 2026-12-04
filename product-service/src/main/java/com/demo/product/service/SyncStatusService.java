@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ThreadLocalRandom;
 
 /**
  * Nghiệp vụ quan sát độ trễ đồng bộ cho demo phỏng vấn.
@@ -92,8 +93,10 @@ public class SyncStatusService {
     }
 
     /**
-     * Đối soát mẫu: lấy N sản phẩm mới nhất từ PG, multiGet doc ES tương ứng,
-     * so từng field (price/category/brand) để bắt lệch mà đếm tổng không thấy.
+     * Đối soát mẫu: lấy N sản phẩm ở một trang NGẪU nhiên từ PG, multiGet doc ES
+     * tương ứng, so từng field (price/category/brand/stock/stockTotal/updatedAt)
+     * để bắt lệch mà đếm tổng không thấy. Random thay vì newest-N để mẫu đại diện
+     * cả index (newest-N mù với lệch ở dữ liệu cũ).
      */
     public ReconcileReport reconcile(int sampleSize) {
         int safeSample = Math.min(Math.max(sampleSize, 1), 500);
@@ -105,8 +108,11 @@ public class SyncStatusService {
         } catch (NoSuchIndexException e) {
             esCount = 0;
         }
+        long totalPages = pg <= 0 ? 1 : (pg + safeSample - 1) / safeSample;
+        int page = totalPages <= 1 ? 0
+                : ThreadLocalRandom.current().nextInt((int) Math.min(totalPages, Integer.MAX_VALUE));
         List<Product> sample = repository.findAll(
-                org.springframework.data.domain.PageRequest.of(0, safeSample,
+                org.springframework.data.domain.PageRequest.of(page, safeSample,
                         org.springframework.data.domain.Sort.by(
                                 org.springframework.data.domain.Sort.Direction.DESC, "id")))
                 .getContent();
@@ -115,6 +121,7 @@ public class SyncStatusService {
             byId.put(String.valueOf(p.getId()), p);
         }
         List<String> mismatched = new ArrayList<>();
+        Map<String, List<String>> detailMap = new LinkedHashMap<>();
         if (!byId.isEmpty() && esCount > 0) {
             var idsQuery = NativeQuery.builder().withIds(new ArrayList<>(byId.keySet())).build();
             List<MultiGetItem<ProductDoc>> items;
@@ -133,8 +140,15 @@ public class SyncStatusService {
             }
             for (var e : byId.entrySet()) {
                 ProductDoc d = docs.get(e.getKey());
-                if (d == null || !matches(e.getValue(), d)) {
+                if (d == null) {
                     mismatched.add(e.getKey());
+                    detailMap.put(e.getKey(), new ArrayList<>(List.of("missing")));
+                } else {
+                    List<String> fields = mismatchedFields(e.getValue(), d);
+                    if (!fields.isEmpty()) {
+                        mismatched.add(e.getKey());
+                        detailMap.put(e.getKey(), fields);
+                    }
                 }
             }
             // So thêm stock (tồn nằm ở inventory-service, không có trong PG product):
@@ -151,32 +165,71 @@ public class SyncStatusService {
                     continue;
                 }
                 Integer qty = fetchStock(e.getKey());
-                if (qty != null && !qty.equals(d.getStock()) && !mismatched.contains(e.getKey())) {
-                    mismatched.add(e.getKey());
+                if (qty != null && !qty.equals(d.getStock())) {
+                    if (!mismatched.contains(e.getKey())) {
+                        mismatched.add(e.getKey());
+                    }
+                    detailMap.computeIfAbsent(e.getKey(), k -> new ArrayList<>()).add("stock");
                 }
                 checked++;
             }
         } else {
             mismatched.addAll(byId.keySet());
+            for (String id : byId.keySet()) {
+                detailMap.put(id, new ArrayList<>(List.of("missing")));
+            }
         }
-        return new ReconcileReport(pg, esCount, pg - esCount, byId.size(), mismatched);
+        List<ReconcileReport.FieldMismatch> details = new ArrayList<>();
+        for (var e : byId.entrySet()) {
+            List<String> fields = detailMap.get(e.getKey());
+            if (fields != null) {
+                details.add(new ReconcileReport.FieldMismatch(e.getKey(), List.copyOf(fields)));
+            }
+        }
+        return new ReconcileReport(pg, esCount, pg - esCount, byId.size(), mismatched, details);
     }
 
-    private static boolean matches(Product p, ProductDoc d) {
-        if (p.getPrice() == null || d.getPrice() == null) {
-            return false;
-        }
-        if (Double.compare(p.getPrice().doubleValue(), d.getPrice()) != 0) {
-            return false;
+    /**
+     * Liệt kê field lệch giữa PG (nguồn sự thật) và ES doc, trong tập
+     * {@code {price, category, brand, stockTotal, updatedAt}}.
+     * Tồn đơn vị ({@code stock}) so riêng qua inventory-service vì không có trong PG.
+     */
+    static List<String> mismatchedFields(Product p, ProductDoc d) {
+        List<String> fields = new ArrayList<>();
+        if (p.getPrice() == null || d.getPrice() == null
+                || Double.compare(p.getPrice().doubleValue(), d.getPrice()) != 0) {
+            fields.add("price");
         }
         if (!Objects.equals(nullToEmpty(p.getCategory()), nullToEmpty(d.getCategory()))) {
-            return false;
+            fields.add("category");
         }
-        return Objects.equals(nullToEmpty(p.getBrand()), nullToEmpty(d.getBrand()));
+        if (!Objects.equals(nullToEmpty(p.getBrand()), nullToEmpty(d.getBrand()))) {
+            fields.add("brand");
+        }
+        if (d.getStockByWarehouse() != null && !d.getStockByWarehouse().isEmpty()) {
+            long nestedTotal = 0;
+            for (var w : d.getStockByWarehouse()) {
+                Object qty = w == null ? null : w.get("qty");
+                if (qty instanceof Number n) {
+                    nestedTotal += n.longValue();
+                }
+            }
+            if (d.getStock() == null || nestedTotal != d.getStock()) {
+                fields.add("stockTotal");
+            }
+        }
+        var pgTs = p.getUpdatedAt();
+        var esTs = d.getUpdatedAt();
+        if (pgTs == null || esTs == null
+                ? pgTs != esTs
+                : pgTs.toEpochMilli() != esTs.toEpochMilli()) {
+            fields.add("updatedAt");
+        }
+        return fields;
     }
 
     /** Tồn hiện tại từ inventory-service (null = không đọc được -> bỏ qua, không tính lệch). */
-    private static Integer fetchStock(String productId) {
+    Integer fetchStock(String productId) {
         String base = System.getenv("INVENTORY_HTTP_URL");
         if (base == null || base.isBlank()) {
             base = "http://localhost:8082";
