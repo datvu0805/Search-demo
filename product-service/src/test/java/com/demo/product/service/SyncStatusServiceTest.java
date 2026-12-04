@@ -120,14 +120,16 @@ class SyncStatusServiceTest {
     }
 
     @Test
-    void reconcile_reportsUpdatedAtMismatchOnly() {
+    void reconcile_ignoresUpdatedAtSkewOnly() {
+        // updatedAt lệch (ES bị inventory event ghi đè bằng capture time) nhưng
+        // mọi field so sánh khớp -> KHÔNG tính là lệch.
         Product p = pgProduct(7, "100");
         ProductDoc d = esDoc("7", 100.0, 5);
         d.setUpdatedAt(now.plusSeconds(60));
         stubReconcile(p, d, 5);
         ReconcileReport r = service.reconcile(10);
-        assertThat(r.mismatchedProductIds()).containsExactly("7");
-        assertThat(r.details().get(0).fields()).containsExactly("updatedAt");
+        assertThat(r.mismatchedProductIds()).isEmpty();
+        assertThat(r.details()).isEmpty();
     }
 
     @Test

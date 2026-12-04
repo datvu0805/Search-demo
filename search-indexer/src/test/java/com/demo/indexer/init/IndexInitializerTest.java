@@ -1,8 +1,19 @@
 package com.demo.indexer.init;
 
+import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.Mock;
+import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.elasticsearch.core.ElasticsearchOperations;
+import org.springframework.data.elasticsearch.core.IndexOperations;
+import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /**
  * Task 1 (versioned-index-backfill): version mục tiêu đọc từ env
@@ -11,7 +22,14 @@ import static org.assertj.core.api.Assertions.assertThat;
  * Env không set được từ unit test nên chỉ cover default + mapping tên index;
  * case override env verify bằng tay (khởi động indexer với ES_INDEX_VERSION=x).
  */
+@ExtendWith(MockitoExtension.class)
 class IndexInitializerTest {
+
+    @Mock
+    ElasticsearchOperations es;
+
+    @Mock
+    ElasticsearchClient client;
 
     @Test
     void resolveTargetVersion_defaultsToV2WhenEnvUnset() {
@@ -72,5 +90,21 @@ class IndexInitializerTest {
         assertThat(actions.getActions()).hasSize(2);
         assertThat(actions.getActions()).allMatch(
                 a -> a instanceof org.springframework.data.elasticsearch.core.index.AliasAction.Add);
+    }
+
+    @Test
+    void run_completesWhenReindexFails() {
+        // Reindex nổ (transient ES hiccup lúc deploy) -> run() degrade-and-continue:
+        // KHÔNG ném, startup tiếp tục phục vụ trên alias cũ.
+        IndexOperations indexOps = mock(IndexOperations.class);
+        when(es.indexOps(any(IndexCoordinates.class))).thenReturn(indexOps);
+        when(indexOps.exists()).thenReturn(true);
+        try {
+            when(client.reindex(any(java.util.function.Function.class)))
+                    .thenThrow(new RuntimeException("transient ES hiccup"));
+        } catch (Exception e) {
+            throw new AssertionError(e);
+        }
+        assertDoesNotThrow(() -> new IndexInitializer(es, client).run(null));
     }
 }

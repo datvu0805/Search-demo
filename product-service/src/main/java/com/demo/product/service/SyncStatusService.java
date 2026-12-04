@@ -94,9 +94,13 @@ public class SyncStatusService {
 
     /**
      * Đối soát mẫu: lấy N sản phẩm ở một trang NGẪU nhiên từ PG, multiGet doc ES
-     * tương ứng, so từng field (price/category/brand/stock/stockTotal/updatedAt)
+     * tương ứng, so từng field (price/category/brand/stock/stockTotal)
      * để bắt lệch mà đếm tổng không thấy. Random thay vì newest-N để mẫu đại diện
      * cả index (newest-N mù với lệch ở dữ liệu cũ).
+     * <p>
+     * {@code updatedAt} KHÔNG so: ES bị inventory event ghi đè bằng connector
+     * capture time trong khi PG chỉ moves khi product write → skew hệ thống,
+     * không phải drift.
      */
     public ReconcileReport reconcile(int sampleSize) {
         int safeSample = Math.min(Math.max(sampleSize, 1), 500);
@@ -191,8 +195,10 @@ public class SyncStatusService {
 
     /**
      * Liệt kê field lệch giữa PG (nguồn sự thật) và ES doc, trong tập
-     * {@code {price, category, brand, stockTotal, updatedAt}}.
+     * {@code {price, category, brand, stockTotal}}.
      * Tồn đơn vị ({@code stock}) so riêng qua inventory-service vì không có trong PG.
+     * {@code updatedAt} cố ý loại khỏi tập so: ES bị inventory event ghi đè bằng
+     * connector capture time (skew hệ thống, không phải drift).
      */
     static List<String> mismatchedFields(Product p, ProductDoc d) {
         List<String> fields = new ArrayList<>();
@@ -217,13 +223,6 @@ public class SyncStatusService {
             if (d.getStock() == null || nestedTotal != d.getStock()) {
                 fields.add("stockTotal");
             }
-        }
-        var pgTs = p.getUpdatedAt();
-        var esTs = d.getUpdatedAt();
-        if (pgTs == null || esTs == null
-                ? pgTs != esTs
-                : pgTs.toEpochMilli() != esTs.toEpochMilli()) {
-            fields.add("updatedAt");
         }
         return fields;
     }

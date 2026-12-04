@@ -62,14 +62,23 @@ public class IndexInitializer implements ApplicationRunner {
     public void run(ApplicationArguments args) throws Exception {
         String version = resolveTargetVersion();
         String target = indexNameFor(version);
-        createVersionedIndex(version);
-        // Rerun an toàn: v1 còn doc mà vN chưa có (restart giữa chừng) thì copy tiếp.
-        // Switch alias CHỈ khi reindex thành công — reindex fail mà switch là mất catalog.
-        if (!reindexV1toV2(target)) {
-            throw new IllegalStateException("[es] reindex " + INDEX_V1 + " -> " + target
-                    + " that bai, GIU NGUYEN alias cu (khong switch). Se thu lai o restart sau.");
+        try {
+            createVersionedIndex(version);
+            // Rerun an toàn: v1 còn doc mà vN chưa có (restart giữa chừng) thì copy tiếp.
+            // Switch alias CHỈ khi reindex thành công — reindex fail mà switch là mất catalog.
+            if (!reindexV1toV2(target)) {
+                log.error("[es] reindex {} -> {} that bai, GIU NGUYEN alias cu (khong switch). Se thu lai o restart sau.",
+                        INDEX_V1, target);
+                return;
+            }
+            switchAliasesTo(target);
+        } catch (Exception e) {
+            // Degrade-and-continue: transient ES hiccup lúc deploy không được crash
+            // cả Spring context (mất toàn bộ CDC). Phục vụ tiếp trên alias cũ;
+            // restart sau sẽ thử migration lại.
+            log.error("[es] migration that bai, phuc vu tren alias cu, se thu lai o restart sau: {}",
+                    e.getMessage(), e);
         }
-        switchAliasesTo(target);
     }
 
     /**
